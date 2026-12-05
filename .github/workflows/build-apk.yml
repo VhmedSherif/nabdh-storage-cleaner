@@ -1,0 +1,118 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: اختبار وبناء وتوقيع حزمة APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: سحب الكود المصدري
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: إعداد بيئة Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: إعداد وتخزين كاش Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: فك حزم المشروع الأولية وتوليد Gradle Wrapper
+        id: bootstrap
+        if: hashFiles('bundle_*.txt') != ''
+        run: |
+          python3 - << 'PY'
+          import glob, pathlib, re
+
+          count = 0
+          for bundle_path in sorted(glob.glob("bundle_*.txt")):
+              data = pathlib.Path(bundle_path).read_text(encoding="utf-8").replace("\r\n", "\n").replace("\r", "\n")
+              for m in re.finditer(r"^<<<FILE:\s*(.+?)>>>\n(.*?)^<<<END_FILE>>>[ \t]*(?:\n|$)", data, flags=re.M | re.S):
+                  rel = m.group(1).strip()
+                  body = m.group(2)
+                  target = pathlib.Path(rel)
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_text(body, encoding="utf-8")
+                  count += 1
+          print(f"Unpacked {count} source files.")
+          assert count >= 34, f"Expected >=34 files, unpacked {count}"
+          PY
+          rm -f bundle_*.txt
+          gradle wrapper --gradle-version 8.9
+          chmod +x gradlew
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "feat: initialize complete Kotlin & Jetpack Compose Android project"
+          git push origin HEAD:main
+          echo "bootstrapped=true" >> "$GITHUB_OUTPUT"
+
+      - name: منح صلاحية التنفيذ لـ Gradle Wrapper
+        run: chmod +x gradlew
+
+      - name: تشغيل اختبارات الوحدة (Unit Tests)
+        run: ./gradlew testDebugUnitTest
+
+      - name: فك تشفير مفتاح التوقيع الاختياري من GitHub Secrets
+        id: keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | tr -d ' \n\r' | base64 --decode > release-keystore.jks
+            echo "KEYSTORE_PATH=release-keystore.jks" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: بناء نسخة Debug ونسخة Release الموقعة
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew assembleDebug assembleRelease
+
+      - name: تجميع مخرجات APK في مجلد موحد
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/*.apk dist/NabdhStorageCleaner-v1.0.0-debug.apk
+          if [ "${{ steps.keystore.outputs.signed }}" = "true" ]; then
+            cp app/build/outputs/apk/release/app-release.apk dist/NabdhStorageCleaner-v1.0.0-release-signed.apk
+          else
+            cp app/build/outputs/apk/release/app-release-unsigned.apk dist/NabdhStorageCleaner-v1.0.0-release-unsigned.apk
+          fi
+          rm -f release-keystore.jks
+
+      - name: رفع ملفات APK كـ Artifact في GitHub Actions
+        uses: actions/upload-artifact@v4
+        with:
+          name: NabdhStorageCleaner-APKs
+          path: dist/*.apk
+          retention-days: 30
+
+      - name: نشر إصدار رسمي (GitHub Release) مع ملف APK الجاهز للتثبيت
+        if: startsWith(github.ref, 'refs/tags/v') || steps.bootstrap.outputs.bootstrapped == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.0.0' }}
+          target_commitish: main
+          name: "نبض التخزين v1.0.0 — منظف الكاش ومحلل الملفات"
+          generate_release_notes: true
+          files: dist/*.apk
