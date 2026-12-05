@@ -1,0 +1,764 @@
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/ui/screens/MainAppScaffold.kt>>>
+package com.nabdh.storagecleaner.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.PieChart
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.nabdh.storagecleaner.ui.components.SafeDeleteConfirmationDialog
+import com.nabdh.storagecleaner.ui.i18n.LocalAppStrings
+import com.nabdh.storagecleaner.ui.viewmodel.MainUiState
+import com.nabdh.storagecleaner.util.FileFormatUtils
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MainAppScaffold(
+    uiState: MainUiState,
+    onToggleLanguage: () -> Unit,
+    onRequestFullStoragePermission: () -> Unit,
+    onRequestRuntimeMediaPermission: () -> Unit,
+    onRequestSafFolder: () -> Unit,
+    onRequestUsagePermission: () -> Unit,
+    onStartStorageScan: () -> Unit,
+    onRefreshCache: () -> Unit,
+    onSelectCategory: (com.nabdh.storagecleaner.model.FileCategory?) -> Unit,
+    onThresholdChange: (Int) -> Unit,
+    onToggleFileSelection: (String) -> Unit,
+    onClearSelection: () -> Unit,
+    onAutoSelectDuplicates: () -> Unit,
+    onRequestDeleteSelected: () -> Unit,
+    onRequestCleanDirectCache: () -> Unit,
+    onLaunchSystemClearAllCache: () -> Unit,
+    onOpenSingleAppSettings: (String) -> Unit,
+    onToggleHideSystemApps: (Boolean) -> Unit,
+    onConfirmDeletion: () -> Unit,
+    onDismissDeletion: () -> Unit,
+    onDismissBanners: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val lang = strings.language
+    var selectedNavIndex by rememberSaveable { mutableIntStateOf(0) }
+    val selectedBytes = rememberSelectedBytes(uiState)
+
+    if (uiState.pendingDeleteSummary != null) {
+        SafeDeleteConfirmationDialog(
+            summary = uiState.pendingDeleteSummary,
+            onConfirm = onConfirmDeletion,
+            onDismiss = onDismissDeletion
+        )
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = strings.appTitle,
+                            style = MaterialTheme.typography.titleLarge
+                        )
+                        Text(
+                            text = strings.appSubtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                actions = {
+                    FilledTonalButton(
+                        onClick = onToggleLanguage,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(end = 12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Language,
+                            contentDescription = strings.switchLangTooltip,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = lang.switchTargetLabel,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                )
+            )
+        },
+        bottomBar = {
+            Column {
+                AnimatedVisibility(visible = uiState.selectedFileIds.isNotEmpty()) {
+                    Surface(
+                        tonalElevation = 6.dp,
+                        shadowElevation = 6.dp,
+                        color = MaterialTheme.colorScheme.surface
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = strings.selectedFilesCountTitle(uiState.selectedFileIds.size),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = strings.expectedSpaceSubtitle(FileFormatUtils.formatSize(selectedBytes, lang)),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            OutlinedButton(onClick = onClearSelection) {
+                                Text(strings.cancelBtn)
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = onRequestDeleteSelected,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error
+                                )
+                            ) {
+                                Icon(Icons.Outlined.DeleteOutline, contentDescription = null)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(strings.reviewAndDeleteBtn)
+                            }
+                        }
+                    }
+                }
+
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = selectedNavIndex == 0,
+                        onClick = { selectedNavIndex = 0 },
+                        icon = { Icon(Icons.Outlined.PieChart, contentDescription = null) },
+                        label = { Text(strings.navOverview) }
+                    )
+                    NavigationBarItem(
+                        selected = selectedNavIndex == 1,
+                        onClick = { selectedNavIndex = 1 },
+                        icon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                        label = { Text(strings.navLargeAndDuplicates) }
+                    )
+                    NavigationBarItem(
+                        selected = selectedNavIndex == 2,
+                        onClick = { selectedNavIndex = 2 },
+                        icon = { Icon(Icons.Outlined.CleaningServices, contentDescription = null) },
+                        label = { Text(strings.navCacheCleaner) }
+                    )
+                    NavigationBarItem(
+                        selected = selectedNavIndex == 3,
+                        onClick = { selectedNavIndex = 3 },
+                        icon = { Icon(Icons.Outlined.VerifiedUser, contentDescription = null) },
+                        label = { Text(strings.navPermissions) }
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            if (uiState.isScanningStorage || uiState.isDeleting) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    val progressLabel = if (uiState.isDeleting) {
+                        strings.deletingProgressMsg
+                    } else {
+                        val p = uiState.scanProgress
+                        "${p?.stage?.get(lang).orEmpty()} (${p?.scannedCount ?: 0})"
+                    }
+                    Text(
+                        text = progressLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            }
+
+            val activeNotice = uiState.errorMessage
+                ?: uiState.permissionDeniedNotice
+                ?: uiState.userBannerMessage
+            if (activeNotice != null) {
+                val isError = uiState.errorMessage != null
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isError) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer
+                        }
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = activeNotice.get(lang),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (isError) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = onDismissBanners) {
+                            Icon(Icons.Outlined.Close, contentDescription = strings.dismissNoticeTooltip)
+                        }
+                    }
+                }
+            }
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                when (selectedNavIndex) {
+                    0 -> OverviewScreen(
+                        uiState = uiState,
+                        onRequestFullStoragePermission = onRequestFullStoragePermission,
+                        onRequestSafFolder = onRequestSafFolder,
+                        onStartScan = onStartStorageScan,
+                        onSelectCategory = onSelectCategory,
+                        onToggleFileSelection = onToggleFileSelection
+                    )
+                    1 -> LargeAndDuplicatesScreen(
+                        uiState = uiState,
+                        onThresholdChange = onThresholdChange,
+                        onToggleFileSelection = onToggleFileSelection,
+                        onAutoSelectDuplicates = onAutoSelectDuplicates
+                    )
+                    2 -> CacheCleanerScreen(
+                        uiState = uiState,
+                        onRequestUsagePermission = onRequestUsagePermission,
+                        onRefreshCache = onRefreshCache,
+                        onCleanDirectCacheAndTemp = onRequestCleanDirectCache,
+                        onLaunchSystemClearAllCache = onLaunchSystemClearAllCache,
+                        onOpenSingleAppCacheSettings = onOpenSingleAppSettings,
+                        onToggleHideSystemApps = onToggleHideSystemApps
+                    )
+                    3 -> PermissionsScreen(
+                        permissions = uiState.permissions,
+                        onRequestFullStorage = onRequestFullStoragePermission,
+                        onRequestRuntimeMedia = onRequestRuntimeMediaPermission,
+                        onRequestSafFolder = onRequestSafFolder,
+                        onRequestUsageStats = onRequestUsagePermission
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberSelectedBytes(uiState: MainUiState): Long {
+    val report = uiState.scanReport ?: return 0L
+    if (uiState.selectedFileIds.isEmpty()) return 0L
+    val map = report.allFilesByCategory.values.flatten().associateBy { it.id }
+    return uiState.selectedFileIds.sumOf { map[it]?.sizeBytes ?: 0L }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/ui/components/CommonComponents.kt>>>
+package com.nabdh.storagecleaner.ui.components
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Android
+import androidx.compose.material.icons.outlined.AudioFile
+import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.VideoFile
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.nabdh.storagecleaner.model.AnalyzedFileItem
+import com.nabdh.storagecleaner.model.FileCategory
+import com.nabdh.storagecleaner.model.StorageOverview
+import com.nabdh.storagecleaner.ui.i18n.LocalAppStrings
+import com.nabdh.storagecleaner.ui.theme.CategoryApksColor
+import com.nabdh.storagecleaner.ui.theme.CategoryAudioColor
+import com.nabdh.storagecleaner.ui.theme.CategoryDocsColor
+import com.nabdh.storagecleaner.ui.theme.CategoryImagesColor
+import com.nabdh.storagecleaner.ui.theme.CategoryOtherColor
+import com.nabdh.storagecleaner.ui.theme.CategoryTempColor
+import com.nabdh.storagecleaner.ui.theme.CategoryVideosColor
+import com.nabdh.storagecleaner.util.FileFormatUtils
+
+fun FileCategory.accentColor(): Color = when (this) {
+    FileCategory.IMAGES -> CategoryImagesColor
+    FileCategory.VIDEOS -> CategoryVideosColor
+    FileCategory.AUDIO -> CategoryAudioColor
+    FileCategory.DOCUMENTS -> CategoryDocsColor
+    FileCategory.APKS -> CategoryApksColor
+    FileCategory.TEMP -> CategoryTempColor
+    FileCategory.OTHER -> CategoryOtherColor
+}
+
+fun FileCategory.iconVector(): ImageVector = when (this) {
+    FileCategory.IMAGES -> Icons.Outlined.Image
+    FileCategory.VIDEOS -> Icons.Outlined.VideoFile
+    FileCategory.AUDIO -> Icons.Outlined.AudioFile
+    FileCategory.DOCUMENTS -> Icons.Outlined.Description
+    FileCategory.APKS -> Icons.Outlined.Android
+    FileCategory.TEMP -> Icons.Outlined.CleaningServices
+    FileCategory.OTHER -> Icons.Outlined.Folder
+}
+
+@Composable
+fun StorageGaugeCard(
+    overview: StorageOverview,
+    scanModeLabel: String,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalAppStrings.current
+    val lang = strings.language
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+    val usedPercent = (overview.usedFraction * 100f).toInt()
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(20.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(108.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.size(98.dp)) {
+                    val stroke = Stroke(width = 12.dp.toPx(), cap = StrokeCap.Round)
+                    drawArc(
+                        color = trackColor,
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        style = stroke
+                    )
+                    drawArc(
+                        color = primaryColor,
+                        startAngle = -90f,
+                        sweepAngle = 360f * overview.usedFraction,
+                        useCenter = false,
+                        style = stroke
+                    )
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "$usedPercent%",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = strings.usedShort,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = strings.storageSummaryTitle,
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                StorageMetricRow(
+                    label = strings.usedSpaceLabel,
+                    value = FileFormatUtils.formatSize(overview.usedBytes, lang)
+                )
+                StorageMetricRow(
+                    label = strings.freeSpaceLabel,
+                    value = FileFormatUtils.formatSize(overview.availableBytes, lang)
+                )
+                StorageMetricRow(
+                    label = strings.totalSpaceLabel,
+                    value = FileFormatUtils.formatSize(overview.totalBytes, lang)
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = scanModeLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageMetricRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+@Composable
+fun SelectableFileRow(
+    item: AnalyzedFileItem,
+    isSelected: Boolean,
+    badgeText: String? = null,
+    onToggle: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val lang = strings.language
+    val accent = item.category.accentColor()
+    val catTitle = item.category.title(lang)
+
+    Card(
+        onClick = onToggle,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(checked = isSelected, onCheckedChange = { onToggle() })
+            Spacer(modifier = Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = item.category.iconVector(),
+                    contentDescription = catTitle,
+                    tint = accent,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (badgeText != null) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = item.displayPath,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "$catTitle • ${FileFormatUtils.formatDate(item.lastModifiedMillis, lang)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = FileFormatUtils.formatSize(item.sizeBytes, lang),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+    }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/MainActivity.kt>>>
+package com.nabdh.storagecleaner
+
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nabdh.storagecleaner.ui.i18n.stringsFor
+import com.nabdh.storagecleaner.ui.screens.MainAppScaffold
+import com.nabdh.storagecleaner.ui.theme.NabdhStorageCleanerTheme
+import com.nabdh.storagecleaner.ui.viewmodel.MainViewModel
+import com.nabdh.storagecleaner.util.PermissionHelper
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: MainViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+
+        setContent {
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+            NabdhStorageCleanerTheme(language = uiState.language) {
+                val strings = stringsFor(uiState.language)
+                val lifecycleOwner = LocalLifecycleOwner.current
+
+                val runtimePermissionsLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.RequestMultiplePermissions()
+                ) { resultMap ->
+                    viewModel.onRuntimePermissionResult(resultMap)
+                }
+
+                val settingsActivityLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.StartActivityForResult()
+                ) {
+                    viewModel.refreshPermissionsAndData()
+                }
+
+                val safTreeLauncher = rememberLauncherForActivityResult(
+                    contract = ActivityResultContracts.OpenDocumentTree()
+                ) { treeUri ->
+                    viewModel.onSafFolderSelected(treeUri)
+                }
+
+                DisposableEffect(lifecycleOwner) {
+                    val observer = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) {
+                            viewModel.refreshPermissionsAndData()
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+
+                MainAppScaffold(
+                    uiState = uiState,
+                    onToggleLanguage = { viewModel.toggleLanguage() },
+                    onRequestFullStoragePermission = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            runCatching {
+                                settingsActivityLauncher.launch(
+                                    PermissionHelper.buildAllFilesAccessIntent(this)
+                                )
+                            }.onFailure {
+                                settingsActivityLauncher.launch(
+                                    PermissionHelper.buildFallbackAllFilesAccessIntent()
+                                )
+                            }
+                        } else {
+                            runtimePermissionsLauncher.launch(
+                                PermissionHelper.runtimeStoragePermissionsForCurrentSdk()
+                            )
+                        }
+                    },
+                    onRequestRuntimeMediaPermission = {
+                        runtimePermissionsLauncher.launch(
+                            PermissionHelper.runtimeStoragePermissionsForCurrentSdk()
+                        )
+                    },
+                    onRequestSafFolder = {
+                        safTreeLauncher.launch(null)
+                    },
+                    onRequestUsagePermission = {
+                        runCatching {
+                            settingsActivityLauncher.launch(
+                                PermissionHelper.buildUsageAccessSettingsIntent(this)
+                            )
+                        }.onFailure {
+                            settingsActivityLauncher.launch(
+                                PermissionHelper.buildFallbackUsageAccessSettingsIntent()
+                            )
+                        }
+                    },
+                    onStartStorageScan = { viewModel.startStorageAnalysis() },
+                    onRefreshCache = { viewModel.refreshCacheAnalysis() },
+                    onSelectCategory = { viewModel.selectCategoryForInspection(it) },
+                    onThresholdChange = { viewModel.setLargeFileThresholdMb(it) },
+                    onToggleFileSelection = { viewModel.toggleFileSelection(it) },
+                    onClearSelection = { viewModel.clearSelection() },
+                    onAutoSelectDuplicates = { viewModel.autoSelectDuplicateExtras() },
+                    onRequestDeleteSelected = { viewModel.requestDeleteSelectedFiles() },
+                    onRequestCleanDirectCache = { viewModel.requestCleanDirectCacheAndTemp() },
+                    onLaunchSystemClearAllCache = {
+                        runCatching {
+                            settingsActivityLauncher.launch(
+                                viewModel.buildSystemClearAllCacheIntent()
+                            )
+                        }.onFailure {
+                            Toast.makeText(
+                                this,
+                                strings.clearAllSystemFailedToast,
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    },
+                    onOpenSingleAppSettings = { pkg ->
+                        Toast.makeText(
+                            this,
+                            strings.openAppCacheGuideToast,
+                            Toast.LENGTH_LONG
+                        ).show()
+                        runCatching {
+                            startActivity(PermissionHelper.buildAppSettingsIntent(pkg))
+                        }
+                    },
+                    onToggleHideSystemApps = { viewModel.setHideSystemAppsInCache(it) },
+                    onConfirmDeletion = { viewModel.confirmPendingDeletion() },
+                    onDismissDeletion = { viewModel.dismissDeleteConfirmation() },
+                    onDismissBanners = { viewModel.dismissBannerMessages() }
+                )
+            }
+        }
+    }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/res/values-ar/strings.xml>>>
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">نبض التخزين</string>
+</resources>
+<<<END_FILE>>>
+<<<FILE: app/src/main/res/values/strings.xml>>>
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nabdh Cleaner</string>
+</resources>
+<<<END_FILE>>>
