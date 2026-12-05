@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import com.nabdh.storagecleaner.model.AnalyzedFileItem
 import com.nabdh.storagecleaner.model.FileCategory
 import com.nabdh.storagecleaner.model.StorageOverview
+import com.nabdh.storagecleaner.ui.i18n.LocalAppStrings
 import com.nabdh.storagecleaner.ui.theme.CategoryApksColor
 import com.nabdh.storagecleaner.ui.theme.CategoryAudioColor
 import com.nabdh.storagecleaner.ui.theme.CategoryDocsColor
@@ -71,15 +72,14 @@ fun FileCategory.iconVector(): ImageVector = when (this) {
     FileCategory.OTHER -> Icons.Outlined.Folder
 }
 
-/**
- * بطاقة المؤشر الدائري لعرض مساحة التخزين المستخدمة والمتاحة والإجمالية.
- */
 @Composable
 fun StorageGaugeCard(
     overview: StorageOverview,
     scanModeLabel: String,
     modifier: Modifier = Modifier
 ) {
+    val strings = LocalAppStrings.current
+    val lang = strings.language
     val primaryColor = MaterialTheme.colorScheme.primary
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val usedPercent = (overview.usedFraction * 100f).toInt()
@@ -125,7 +125,7 @@ fun StorageGaugeCard(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "مستخدم",
+                        text = strings.usedShort,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -134,13 +134,22 @@ fun StorageGaugeCard(
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "ملخص مساحة الهاتف",
+                    text = strings.storageSummaryTitle,
                     style = MaterialTheme.typography.titleMedium
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                StorageMetricRow(label = "المساحة المستخدمة:", value = FileFormatUtils.formatSizeAr(overview.usedBytes))
-                StorageMetricRow(label = "المساحة المتاحة:", value = FileFormatUtils.formatSizeAr(overview.availableBytes))
-                StorageMetricRow(label = "السعة الإجمالية:", value = FileFormatUtils.formatSizeAr(overview.totalBytes))
+                StorageMetricRow(
+                    label = strings.usedSpaceLabel,
+                    value = FileFormatUtils.formatSize(overview.usedBytes, lang)
+                )
+                StorageMetricRow(
+                    label = strings.freeSpaceLabel,
+                    value = FileFormatUtils.formatSize(overview.availableBytes, lang)
+                )
+                StorageMetricRow(
+                    label = strings.totalSpaceLabel,
+                    value = FileFormatUtils.formatSize(overview.totalBytes, lang)
+                )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = scanModeLabel,
@@ -173,9 +182,6 @@ private fun StorageMetricRow(label: String, value: String) {
     }
 }
 
-/**
- * صف قابل للتحديد لعنصر ملف واحد مع أيقونة الفئة والمسار والحجم وتاريخ التعديل.
- */
 @Composable
 fun SelectableFileRow(
     item: AnalyzedFileItem,
@@ -183,7 +189,11 @@ fun SelectableFileRow(
     badgeText: String? = null,
     onToggle: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val lang = strings.language
     val accent = item.category.accentColor()
+    val catTitle = item.category.title(lang)
+
     Card(
         onClick = onToggle,
         modifier = Modifier.fillMaxWidth(),
@@ -213,7 +223,7 @@ fun SelectableFileRow(
             ) {
                 Icon(
                     imageVector = item.category.iconVector(),
-                    contentDescription = item.category.titleAr,
+                    contentDescription = catTitle,
                     tint = accent,
                     modifier = Modifier.size(22.dp)
                 )
@@ -252,14 +262,14 @@ fun SelectableFileRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${item.category.titleAr} • ${FileFormatUtils.formatDateAr(item.lastModifiedMillis)}",
+                    text = "$catTitle • ${FileFormatUtils.formatDate(item.lastModifiedMillis, lang)}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = FileFormatUtils.formatSizeAr(item.sizeBytes),
+                text = FileFormatUtils.formatSize(item.sizeBytes, lang),
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.primary
             )

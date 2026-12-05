@@ -8,7 +8,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.LayoutDirection
+import com.nabdh.storagecleaner.ui.i18n.AppLanguage
+import com.nabdh.storagecleaner.ui.i18n.LocalAppStrings
+import com.nabdh.storagecleaner.ui.i18n.stringsFor
 
 private val LightColors = lightColorScheme(
     primary = EmeraldPrimary,
@@ -44,16 +46,19 @@ private val DarkColors = darkColorScheme(
     surfaceVariant = Color(0xFF25312C)
 )
 
-/**
- * سمة Material 3 العربية مع فرض اتجاه التخطيط من اليمين إلى اليسار (RTL) في كافة الشاشات.
- */
 @Composable
 fun NabdhStorageCleanerTheme(
+    language: AppLanguage = AppLanguage.EN,
     darkTheme: Boolean = isSystemInDarkTheme(),
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) DarkColors else LightColors
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+    val strings = stringsFor(language)
+
+    CompositionLocalProvider(
+        LocalLayoutDirection provides language.layoutDirection,
+        LocalAppStrings provides strings
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = AppTypography,

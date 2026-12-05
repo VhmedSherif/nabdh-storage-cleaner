@@ -1,129 +1,146 @@
-# نبض التخزين (Nabdh Storage Cleaner)
+<div align="center">
 
-تطبيق أندرويد أصلي احترافي مبني بلغة **Kotlin** وإطار **Jetpack Compose (Material 3)** ومعمارية **MVVM + Repository + Coroutines/Flow**، مصمم بواجهة عربية كاملة تدعم اتجاه **RTL** لتحقيق هدفين أساسيين بأمان وشفافية: **تحليل ملفات الهاتف** و**تنظيف ذاكرة التخزين المؤقت (الكاش)**.
+# Nabdh Storage Cleaner
 
-## المزايا الوظيفية
+**Lightweight, 100% Offline Android Storage Analyzer, SHA-256 Duplicate Finder & Safe Cache Cleaner**
 
-1. **تحليل التخزين الشامل:**
-   - قراءة المساحة الإجمالية والمستخدمة والمتاحة للجهاز بدقة عبر [`StorageStatsManager`](https://developer.android.com/reference/android/app/usage/StorageStatsManager) مع بديل `StatFs`.
-   - تصنيف الملفات تلقائياً إلى 7 فئات: **الصور، الفيديوهات، الصوتيات، المستندات، التطبيقات (APK)، الملفات المؤقتة، وأخرى** مع عرض عدد الملفات وحجم ونسبة كل فئة واستعراض ملفاتها.
-2. **اكتشاف الملفات الكبيرة والمكررة (SHA-256):**
-   - استعراض الملفات الأكبر حجماً مع فلاتر فورية (`> 10 م.ب`، `> 50 م.ب`، `> 100 م.ب`، `> 500 م.ب`).
-   - خوارزمية مطابقة ثلاثية المراحل تعتمد الحجم ثم البصمة الجزئية السريعة ثم التجزئة الكاملة **SHA-256** لضمان تطابق محتوى الملفات المكررة بنسبة 100%، مع زر ذكي لتحديد النسخ الزائدة وإبقاء نسخة أصلية آمنة.
-3. **منظف الكاش الذكي والمتوافق مع أندرويد الحديث:**
-   - حساب حجم الكاش المؤقت لكل تطبيق مثبت عبر `StorageStatsManager.queryStatsForPackage`.
-   - تنظيف مباشر لكاش التطبيق نفسه والملفات المؤقتة المشتركة (`.tmp`, `.log`, `.bak`, `.thumbdata`).
-   - استدعاء نية النظام الرسمية [`ACTION_CLEAR_APP_CACHE`](https://developer.android.com/training/data-storage/app-specific) في أندرويد 11+ لمسح كاش كل التطبيقات بموافقة المستخدم، أو فتح شاشة تخزين تطبيق بعينه عبر [`ACTION_APPLICATION_DETAILS_SETTINGS`](https://developer.android.com/reference/android/provider/Settings.html).
-4. **الحذف الآمن بتأكيد صريح:**
-   - لا يُحذف أي ملف تلقائياً؛ تعرض نافذة المراجعة عدد الملفات، المساحة المتوقعة المستعادة، تفصيل الفئات، وتنبيهاً خاصاً إذا حُددت جميع نسخ ملف مكرر.
-5. **إدارة صلاحيات مرنة تحترم الخصوصية:**
-   - يدعم صلاحية [`MANAGE_EXTERNAL_STORAGE`](https://developer.android.com/training/data-storage/manage-all-files) في أندرويد 11+، وفي حال رفضها يعمل بسلاسة عبر **Storage Access Framework (SAF)** لفحص مجلد محدد أو صلاحيات الوسائط الانتقائية في أندرويد 13+.
+Built with **Kotlin 2.0**, **Jetpack Compose (Material 3)**, **MVVM + Coroutines/StateFlow**, and **Instant Bilingual Switching (English LTR / Arabic RTL)** — shrinking down to a **~1 MB** release APK.
 
-## هيكل المشروع
+[![Download Latest APK](../../releases/latest)](../../releases/latest) · [![CI Build Workflows](../../actions)](../../actions) · [![License: MIT](LICENSE)](LICENSE)
+
+</div>
+
+---
+
+## Why Nabdh Storage Cleaner?
+
+Most Android "cleaner" apps are bloated with ads, trackers, background wake-locks, and misleading animations. **Nabdh Storage Cleaner** is an open-source, zero-network utility engineered around Android's official storage APIs:
+
+- **Zero Internet Permission:** Every scan, category breakdown, and cryptographic SHA-256 hash runs strictly offline on-device.
+- **~1 MB R8-Minified APK:** Pure Kotlin + Jetpack Compose with zero heavy third-party SDKs.
+- **Instant Bilingual UI (`EN` / `عربي`):** Switch between **English (LTR)** and **Arabic (RTL)** on the fly from the top bar without restarting the app.
+- **Safe-by-Design Deletion:** Nothing is ever deleted silently — a detailed review dialog previews file count, category breakdown, expected reclaimed space, and warns if all copies of a duplicate group are selected.
+
+---
+
+## Key Features
+
+| Module | What It Does | Technical Highlights |
+| :--- | :--- | :--- |
+| **Storage Analyzer** | Displays Used, Available, and Total device capacity + classifies files across **7 categories** (*Images, Videos, Audio, Documents, APKs, Temp/Junk, Other*) with file counts & share bars. | Uses [`StorageStatsManager`](https://developer.android.com/reference/android/app/usage/StorageStatsManager) with `StatFs` fallback; skips `/Android/data` & broken symlinks safely. |
+| **3-Stage SHA-256 Duplicate Finder** | Detects 100% byte-identical files regardless of filename, with one-tap **Auto-Select Extra Copies** (keeping 1 safe original). | **Stage 1:** Exact byte-size bucketing → **Stage 2:** Fast 4 KB head + 4 KB tail signature → **Stage 3:** Streaming 64 KB `SHA-256` digest with coroutine cancellation. |
+| **Large File Inspector** | Surfaces largest space hogs sorted descending with instant filter chips (`> 10 MB`, `> 50 MB`, `> 100 MB`, `> 500 MB`). | Multi-select batch deletion with real-time recoverable space counter. |
+| **Smart Cache Cleaner** | Calculates per-app cached bytes, cleans own/shared temp files, invokes Android's system-wide cache dialog, or jumps straight to per-app storage settings. | [`StorageStatsManager`](https://developer.android.com/reference/android/app/usage/StorageStatsManager) + [`ACTION_CLEAR_APP_CACHE`](https://developer.android.com/training/data-storage/app-specific) + [`ACTION_APPLICATION_DETAILS_SETTINGS`](https://developer.android.com/reference/android/provider/Settings.html). |
+| **Privacy-First Permissions** | Adapts to Android 8.0 through Android 15+ (`API 26–35`), gracefully falling back to **Storage Access Framework (SAF)** folder scoping if global access is declined. | [`MANAGE_EXTERNAL_STORAGE`](https://developer.android.com/training/data-storage/manage-all-files), `OpenDocumentTree` (SAF), Android 13+ Media permissions, and `PACKAGE_USAGE_STATS`. |
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+    UI["Jetpack Compose UI
+(Material 3 • EN LTR / AR RTL)"] --> VM["MainViewModel
+(Unidirectional StateFlow)"]
+    VM --> SR["StorageAnalyzerRepository
+(File + SAF + MediaStore)"]
+    VM --> CR["CacheCleanerRepository
+(StorageStatsManager)"]
+    SR --> HU["3-Stage SHA-256 Engine
+(Size -> Edge Hash -> Full SHA-256)"]
+```
+
+### Project Structure
 
 ```text
 NabdhStorageCleaner/
-├── .github/workflows/build-apk.yml   # بناء تلقائي لملف APK ورفعه كـ Artifact أو Release
-├── .gitignore                        # استثناء ملفات البناء ومفاتيح التوقيع السرية
-├── settings.gradle.kts               # إعداد مستودعات Google و Maven Central
-├── build.gradle.kts                  # إعداد إضافات المشروع الجذري
-├── gradle/libs.versions.toml         # إدارة مركزية لإصدارات المكتبات (Version Catalog)
-└── app/
-    ├── build.gradle.kts              # إعداد التطبيق والتوقيع الاختياري لإصدار Release
-    ├── proguard-rules.pro            # قواعد تقليص الكود R8
-    └── src/
-        ├── main/
-        │   ├── AndroidManifest.xml
-        │   └── java/com/nabdh/storagecleaner/
-        │       ├── MainActivity.kt
-        │       ├── model/StorageModels.kt
-        │       ├── util/{FileFormatUtils.kt, HashUtils.kt, PermissionHelper.kt}
-        │       ├── data/{StorageAnalyzerRepository.kt, CacheCleanerRepository.kt}
-        │       └── ui/
-        │           ├── theme/{Color.kt, Type.kt, Theme.kt}
-        │           ├── viewmodel/MainViewModel.kt
-        │           ├── components/{CommonComponents.kt, SafeDeleteDialog.kt}
-        │           └── screens/{MainAppScaffold.kt, OverviewScreen.kt, LargeAndDuplicatesScreen.kt, CacheCleanerScreen.kt, PermissionsScreen.kt}
-        └── test/java/com/nabdh/storagecleaner/StorageAndHashUnitTest.kt
+├── .github/workflows/build-apk.yml   # Automated CI: Unit Tests + Signed Release APK + GitHub Releases
+├── LICENSE                           # MIT Open-Source License
+├── gradle/libs.versions.toml         # Centralized Gradle Version Catalog (Kotlin 2.0.21, AGP 8.7.3)
+└── app/src/
+    ├── main/java/com/nabdh/storagecleaner/
+    │   ├── MainActivity.kt
+    │   ├── model/StorageModels.kt
+    │   ├── util/{FileFormatUtils.kt, HashUtils.kt, PermissionHelper.kt}
+    │   ├── data/{StorageAnalyzerRepository.kt, CacheCleanerRepository.kt}
+    │   └── ui/
+    │       ├── i18n/AppStrings.kt    # Instant EN (LTR) / AR (RTL) localization + SharedPreferences
+    │       ├── theme/{Color.kt, Type.kt, Theme.kt}
+    │       ├── viewmodel/MainViewModel.kt
+    │       ├── components/{CommonComponents.kt, SafeDeleteDialog.kt}
+    │       └── screens/{MainAppScaffold.kt, OverviewScreen.kt, LargeAndDuplicatesScreen.kt, CacheCleanerScreen.kt, PermissionsScreen.kt}
+    └── test/java/com/nabdh/storagecleaner/StorageAndHashUnitTest.kt
 ```
 
-## القيود التقنية على تنظيف كاش التطبيقات الأخرى في أندرويد الحديث والبدائل المتاحة
+---
 
-فرض نظام أندرويد عبر إصداراته المتعاقبة عزلاً أمنياً صارماً (Application Sandboxing & Scoped Storage):
+## Android Cache Cleaning Restrictions (Android 6.0 – 15+)
 
-- **أندرويد 6.0+ (API 23):** ألغت Google إمكانية استخدام صلاحية `DELETE_CACHE_FILES` والدالة المخفية `PackageManager.freeStorageAndNotify` للتطبيقات العادية غير الموقعة بمفتاح النظام.
-- **أندرويد 8.0+ (API 26):** لم يعد ممكناً قراءة حجم كاش التطبيقات الأخرى إلا عبر خدمة [`StorageStatsManager`](https://developer.android.com/reference/android/app/usage/StorageStatsManager) بعد منح المستخدم إذن **الوصول إلى بيانات الاستخدام (`PACKAGE_USAGE_STATS`)**.
-- **أندرويد 11+ (API 30 حتى Android 15):** بموجب [تحديثات التخزين في أندرويد 11](https://developer.android.com/about/versions/11/privacy/storage)، لا تمنح حتى صلاحية `MANAGE_EXTERNAL_STORAGE` حق الوصول إلى مجلدات `/Android/data/<package>/cache` الخاصة بالتطبيقات الأخرى.
+Modern Android enforces strict application sandboxing and [Scoped Storage](https://developer.android.com/about/versions/11/privacy/storage):
 
-**البدائل الرسمية المعتمدة التي يوظفها التطبيق:**
-1. **مسح كاش جميع التطبيقات دفعة واحدة:** استدعاء نية النظام الرسمية `StorageManager.ACTION_CLEAR_APP_CACHE` (مع بديل `ACTION_MANAGE_STORAGE`) ليقوم نظام التشغيل نفسه بتفريغ الكاش المؤقت لكل التطبيقات بموافقة المستخدم دون كسر نموذج الأمان.
-2. **مسح كاش تطبيق بعينه:** عرض التطبيقات مرتبةً تنازلياً حسب حجم الكاش الفعلي، مع زر يفتح شاشة تفاصيل ذلك التطبيق مباشرةً (`ACTION_APPLICATION_DETAILS_SETTINGS`) لمسح الكاش بنقرة واحدة.
-3. **التنظيف المباشر:** حذف الملفات المؤقتة والمخلفات في المساحة المشتركة وكاش التطبيق نفسه فوراً بعد تأكيد المستخدم.
+1. **No Silent Cross-App Cache Deletion (`Android 6.0+`):** Non-system apps can no longer invoke `DELETE_CACHE_FILES` or `PackageManager.freeStorageAndNotify` on other apps.
+2. **Protected `/Android/data` Directories (`Android 11+`):** Even with [`MANAGE_EXTERNAL_STORAGE`](https://developer.android.com/training/data-storage/manage-all-files), third-party apps cannot directly delete files inside another app's `/Android/data/<package>/cache`.
+3. **Official Supported Alternatives Implemented Here:**
+   - **System-Wide Cache Clear:** Launches Android's native [`StorageManager.ACTION_CLEAR_APP_CACHE`](https://developer.android.com/training/data-storage/app-specific) dialog (falling back to `ACTION_MANAGE_STORAGE`) to clear cached data across all apps with user consent.
+   - **Per-App Cache Inspection & Direct Shortcut:** Queries exact `cacheBytes` via [`StorageStatsManager`](https://developer.android.com/reference/android/app/usage/StorageStatsManager) (with `PACKAGE_USAGE_STATS`) and opens any target app's system storage screen via [`ACTION_APPLICATION_DETAILS_SETTINGS`](https://developer.android.com/reference/android/provider/Settings.html).
+   - **Direct Temp Cleanup:** Cleans own cache directories and shared storage residual files (`.tmp`, `.log`, `.bak`, `.thumbdata`) directly upon confirmation.
 
-## طريقة البناء اليدوي وتوقيع ملف APK بمفتاحك الخاص
+---
 
-يتطلب أندرويد [توقيع جميع ملفات APK رقمياً](https://developer.android.com/studio/publish/app-signing) بمفتاح خاص بالمطور قبل تثبيتها على الهواتف.
+## Installation & Building From Source
 
-### 1. توليد مفتاح توقيع خاص بك (مرة واحدة فقط)
+### Download Pre-Built Signed APK
+Grab the latest **`NabdhStorageCleaner-v1.1.0-release-signed.apk`** directly from the [**Releases**](../../releases/latest) page.
+
+### Build & Sign Manually with Your Own Keystore
+
+Android requires [digitally signing all APKs](https://developer.android.com/studio/publish/app-signing) with your own private key before installation:
 
 ```bash
+# 1. Generate your private signing keystore (one-time setup, excluded via .gitignore)
 keytool -genkeypair -v \
   -keystore my-release-key.jks \
   -keyalg RSA -keysize 2048 -validity 10000 \
   -alias nabdh-key
 ```
 
-> احتفظ بملف `my-release-key.jks` وكلمة المرور في مكان آمن خارج مستودع Git (الملف مستثنى تلقائياً في `.gitignore`).
-
-### 2. الطريقة الأولى: البناء والتوقيع التلقائي عبر Gradle
-
-أنشئ ملف `keystore.properties` في جذر المشروع (لن يُرفع إلى GitHub):
-
+**Option A — Automatic Gradle Signing (`keystore.properties`):**
+Create an untracked `keystore.properties` file in the project root:
 ```properties
 storeFile=my-release-key.jks
-storePassword=كلمة_مرور_المخزن
+storePassword=YOUR_STORE_PASSWORD
 keyAlias=nabdh-key
-keyPassword=كلمة_مرور_المفتاح
+keyPassword=YOUR_KEY_PASSWORD
 ```
+Then run:
+```bash
+./gradlew testDebugUnitTest assembleRelease
+```
+Output: `app/build/outputs/apk/release/app-release.apk`
 
-ثم نفّذ أمر البناء:
-
+**Option B — Manual CLI Signing (`zipalign` + [`apksigner`](https://developer.android.com/tools/apksigner)):**
 ```bash
 ./gradlew assembleRelease
+zipalign -v -p 4 app/build/outputs/apk/release/app-release-unsigned.apk app-aligned.apk
+apksigner sign --ks my-release-key.jks --ks-key-alias nabdh-key --out Nabdh-release-signed.apk app-aligned.apk
+apksigner verify --verbose Nabdh-release-signed.apk
 ```
 
-سيُنتج الملف الموقع الجاهز للتثبيت في المسار:
-`app/build/outputs/apk/release/app-release.apk`
+---
 
-### 3. الطريقة الثانية: البناء بدون مفاتيح ثم التوقيع اليدوي عبر `zipalign` و `apksigner`
+<details>
+<summary><b>العربية — ملخص المشروع وطريقة الاستخدام</b></summary>
 
-إذا شغّلت `./gradlew assembleRelease` بدون إعداد `keystore.properties`، سيُنشئ Gradle ملفاً غير موقّع `app-release-unsigned.apk` لتوقعه بمفتاحك يدوياً عبر أدوات [Android SDK Build-Tools (`apksigner`)](https://developer.android.com/tools/apksigner):
+### نبض التخزين (Nabdh Storage Cleaner)
+تطبيق أندرويد مفتوح المصدر بلغة **Kotlin** وإطار **Jetpack Compose (Material 3)** لتحليل مساحة التخزين واكتشاف الملفات المكررة ببصمة **SHA-256** وتنظيف الكاش بأمان تام دون أي اتصال بالإنترنت، مع دعم التبديل الفوري بين **العربية (RTL)** و**الإنجليزية (LTR)** من الشريط العلوي.
 
-```bash
-# 1) بناء الحزمة غير الموقعة
-./gradlew assembleRelease
+- **التحميل المباشر:** حمّل أحدث نسخة موقعة جاهزة للتثبيت من قسم [**الإصدارات (Releases)**](../../releases/latest).
+- **البناء اليدوي:** شغّل `./gradlew assembleRelease` بعد إضافة مفتاح التوقيع الخاص بك في `keystore.properties` كما هو موضح أعلاه.
 
-# 2) محاذاة الحزمة على حدود 4 بايت لتحسين استهلاك الذاكرة
-zipalign -v -p 4 \
-  app/build/outputs/apk/release/app-release-unsigned.apk \
-  app-release-aligned.apk
+</details>
 
-# 3) توقيع الحزمة بمفتاحك الخاص (توقيع v1 + v2 + v3)
-apksigner sign \
-  --ks my-release-key.jks \
-  --ks-key-alias nabdh-key \
-  --out NabdhStorageCleaner-release-signed.apk \
-  app-release-aligned.apk
+---
 
-# 4) التحقق من صحة التوقيع الرقمي
-apksigner verify --verbose NabdhStorageCleaner-release-signed.apk
-```
+## License
 
-## البناء التلقائي عبر GitHub Actions (CI/CD)
-
-- عند كل `push`، يقوم ملف `.github/workflows/build-apk.yml` بتشغيل اختبارات الوحدة وبناء ملف APK ورفعه تلقائياً ضمن **Actions Artifacts**.
-- لتوقيع نسخة `Release` تلقائياً في GitHub Actions وإرفاقها في قسم **Releases** عند دفع وسم مثل `git tag v1.0.0 && git push origin v1.0.0`، تُضبط الأسرار الأربعة التالية في **Settings → Secrets and variables → Actions**:
-  - `KEYSTORE_BASE64`: ناتج الأمر `base64 -w 0 my-release-key.jks`
-  - `KEYSTORE_PASSWORD`: كلمة مرور مخزن المفاتيح
-  - `KEY_ALIAS`: اسم المفتاح
-  - `KEY_PASSWORD`: كلمة مرور المفتاح
+Released under the [MIT License](LICENSE). If you find this project useful, consider giving the repository a ⭐ on GitHub!

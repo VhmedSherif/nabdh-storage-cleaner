@@ -4,11 +4,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -16,6 +18,7 @@ import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.PieChart
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Button
@@ -23,6 +26,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -46,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nabdh.storagecleaner.ui.components.SafeDeleteConfirmationDialog
+import com.nabdh.storagecleaner.ui.i18n.LocalAppStrings
 import com.nabdh.storagecleaner.ui.viewmodel.MainUiState
 import com.nabdh.storagecleaner.util.FileFormatUtils
 
@@ -53,6 +58,7 @@ import com.nabdh.storagecleaner.util.FileFormatUtils
 @Composable
 fun MainAppScaffold(
     uiState: MainUiState,
+    onToggleLanguage: () -> Unit,
     onRequestFullStoragePermission: () -> Unit,
     onRequestRuntimeMediaPermission: () -> Unit,
     onRequestSafFolder: () -> Unit,
@@ -73,8 +79,9 @@ fun MainAppScaffold(
     onDismissDeletion: () -> Unit,
     onDismissBanners: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val lang = strings.language
     var selectedNavIndex by rememberSaveable { mutableIntStateOf(0) }
-
     val selectedBytes = rememberSelectedBytes(uiState)
 
     if (uiState.pendingDeleteSummary != null) {
@@ -91,13 +98,31 @@ fun MainAppScaffold(
                 title = {
                     Column {
                         Text(
-                            text = "نبض التخزين",
+                            text = strings.appTitle,
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
-                            text = "محلل الملفات ومنظف الكاش الآمن",
+                            text = strings.appSubtitle,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                actions = {
+                    FilledTonalButton(
+                        onClick = onToggleLanguage,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(end = 12.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Language,
+                            contentDescription = strings.switchLangTooltip,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = lang.switchTargetLabel,
+                            style = MaterialTheme.typography.labelLarge
                         )
                     }
                 },
@@ -108,7 +133,6 @@ fun MainAppScaffold(
         },
         bottomBar = {
             Column {
-                // شريط عائم يظهر عند تحديد ملفات للحذف الآمن
                 AnimatedVisibility(visible = uiState.selectedFileIds.isNotEmpty()) {
                     Surface(
                         tonalElevation = 6.dp,
@@ -124,18 +148,18 @@ fun MainAppScaffold(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "تم تحديد ${uiState.selectedFileIds.size} ملف",
+                                    text = strings.selectedFilesCountTitle(uiState.selectedFileIds.size),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "المساحة المتوقعة: ${FileFormatUtils.formatSizeAr(selectedBytes)}",
+                                    text = strings.expectedSpaceSubtitle(FileFormatUtils.formatSize(selectedBytes, lang)),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
                             OutlinedButton(onClick = onClearSelection) {
-                                Text("إلغاء")
+                                Text(strings.cancelBtn)
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             Button(
@@ -146,7 +170,7 @@ fun MainAppScaffold(
                             ) {
                                 Icon(Icons.Outlined.DeleteOutline, contentDescription = null)
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("مراجعة وحذف")
+                                Text(strings.reviewAndDeleteBtn)
                             }
                         }
                     }
@@ -157,25 +181,25 @@ fun MainAppScaffold(
                         selected = selectedNavIndex == 0,
                         onClick = { selectedNavIndex = 0 },
                         icon = { Icon(Icons.Outlined.PieChart, contentDescription = null) },
-                        label = { Text("التحليل") }
+                        label = { Text(strings.navOverview) }
                     )
                     NavigationBarItem(
                         selected = selectedNavIndex == 1,
                         onClick = { selectedNavIndex = 1 },
                         icon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
-                        label = { Text("الكبيرة والمكررة") }
+                        label = { Text(strings.navLargeAndDuplicates) }
                     )
                     NavigationBarItem(
                         selected = selectedNavIndex == 2,
                         onClick = { selectedNavIndex = 2 },
                         icon = { Icon(Icons.Outlined.CleaningServices, contentDescription = null) },
-                        label = { Text("منظف الكاش") }
+                        label = { Text(strings.navCacheCleaner) }
                     )
                     NavigationBarItem(
                         selected = selectedNavIndex == 3,
                         onClick = { selectedNavIndex = 3 },
                         icon = { Icon(Icons.Outlined.VerifiedUser, contentDescription = null) },
-                        label = { Text("الصلاحيات") }
+                        label = { Text(strings.navPermissions) }
                     )
                 }
             }
@@ -186,7 +210,6 @@ fun MainAppScaffold(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // شريط التقدم أثناء الفحص أو الحذف
             if (uiState.isScanningStorage || uiState.isDeleting) {
                 Column(
                     modifier = Modifier
@@ -195,10 +218,10 @@ fun MainAppScaffold(
                 ) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     val progressLabel = if (uiState.isDeleting) {
-                        "جارٍ تنفيذ الحذف الآمن وتحديث المساحة..."
+                        strings.deletingProgressMsg
                     } else {
                         val p = uiState.scanProgress
-                        "${p?.stageAr ?: "جارٍ التحليل..."} (${p?.scannedCount ?: 0})"
+                        "${p?.stage?.get(lang).orEmpty()} (${p?.scannedCount ?: 0})"
                     }
                     Text(
                         text = progressLabel,
@@ -211,7 +234,6 @@ fun MainAppScaffold(
                 }
             }
 
-            // رسائل التنبيه أو النجاح أو معالجة الأخطاء والصلاحيات المرفوضة
             val activeNotice = uiState.errorMessage
                 ?: uiState.permissionDeniedNotice
                 ?: uiState.userBannerMessage
@@ -237,7 +259,7 @@ fun MainAppScaffold(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = activeNotice,
+                            text = activeNotice.get(lang),
                             style = MaterialTheme.typography.bodyMedium,
                             color = if (isError) {
                                 MaterialTheme.colorScheme.error
@@ -247,7 +269,7 @@ fun MainAppScaffold(
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = onDismissBanners) {
-                            Icon(Icons.Outlined.Close, contentDescription = "إغلاق التنبيه")
+                            Icon(Icons.Outlined.Close, contentDescription = strings.dismissNoticeTooltip)
                         }
                     }
                 }

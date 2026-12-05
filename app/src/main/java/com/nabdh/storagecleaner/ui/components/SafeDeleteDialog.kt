@@ -31,18 +31,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nabdh.storagecleaner.model.PendingDeleteSummary
+import com.nabdh.storagecleaner.ui.i18n.LocalAppStrings
 import com.nabdh.storagecleaner.util.FileFormatUtils
 
-/**
- * نافذة التأكيد الصريح للحذف الآمن:
- * تعرض عدد العناصر، المساحة المتوقعة المستعادة، توزيع الفئات، ومعاينة الملفات قبل تنفيذ أي حذف نهائي.
- */
 @Composable
 fun SafeDeleteConfirmationDialog(
     summary: PendingDeleteSummary,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val lang = strings.language
+
     val categoryBreakdown = summary.itemsToDelete
         .groupBy { it.category }
         .mapValues { (_, list) -> list.size to list.sumOf { it.sizeBytes } }
@@ -58,7 +58,7 @@ fun SafeDeleteConfirmationDialog(
         },
         title = {
             Text(
-                text = summary.titleAr,
+                text = summary.title.get(lang),
                 style = MaterialTheme.typography.titleLarge
             )
         },
@@ -76,9 +76,9 @@ fun SafeDeleteConfirmationDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("إجمالي العناصر المحددة:", style = MaterialTheme.typography.bodyMedium)
+                        Text(strings.totalSelectedItemsLabel, style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            "${summary.totalCount} عنصر",
+                            strings.itemCountValue(summary.totalCount),
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Bold
                         )
@@ -87,9 +87,9 @@ fun SafeDeleteConfirmationDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("المساحة المتوقعة المستعادة:", style = MaterialTheme.typography.bodyMedium)
+                        Text(strings.expectedReclaimedLabel, style = MaterialTheme.typography.bodyMedium)
                         Text(
-                            FileFormatUtils.formatSizeAr(summary.expectedReclaimedBytes),
+                            FileFormatUtils.formatSize(summary.expectedReclaimedBytes, lang),
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
@@ -97,7 +97,7 @@ fun SafeDeleteConfirmationDialog(
                     }
                 }
 
-                if (summary.warningMessageAr != null) {
+                if (summary.warningMessage != null) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -113,7 +113,7 @@ fun SafeDeleteConfirmationDialog(
                             tint = MaterialTheme.colorScheme.error
                         )
                         Text(
-                            text = summary.warningMessageAr,
+                            text = summary.warningMessage.get(lang),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.error
                         )
@@ -122,7 +122,7 @@ fun SafeDeleteConfirmationDialog(
 
                 if (summary.extraCacheBytes > 0L) {
                     Text(
-                        text = "• كاش التطبيق الداخلي والخارجي: ${FileFormatUtils.formatSizeAr(summary.extraCacheBytes)}",
+                        text = strings.ownCacheBullet(FileFormatUtils.formatSize(summary.extraCacheBytes, lang)),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -130,12 +130,16 @@ fun SafeDeleteConfirmationDialog(
 
                 if (categoryBreakdown.isNotEmpty()) {
                     Text(
-                        text = "التفصيل حسب الفئة:",
+                        text = strings.breakdownByCategoryLabel,
                         style = MaterialTheme.typography.labelLarge
                     )
                     categoryBreakdown.forEach { (cat, pair) ->
                         Text(
-                            text = "• ${cat.titleAr}: ${pair.first} ملف (${FileFormatUtils.formatSizeAr(pair.second)})",
+                            text = strings.categoryBreakdownBullet(
+                                cat.title(lang),
+                                pair.first,
+                                FileFormatUtils.formatSize(pair.second, lang)
+                            ),
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }
@@ -144,7 +148,7 @@ fun SafeDeleteConfirmationDialog(
                 if (summary.itemsToDelete.isNotEmpty()) {
                     HorizontalDivider()
                     Text(
-                        text = "معاينة الملفات التي ستُحذف نهائياً:",
+                        text = strings.filesPreviewLabel,
                         style = MaterialTheme.typography.labelLarge
                     )
                     LazyColumn(
@@ -166,7 +170,7 @@ fun SafeDeleteConfirmationDialog(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    text = FileFormatUtils.formatSizeAr(file.sizeBytes),
+                                    text = FileFormatUtils.formatSize(file.sizeBytes, lang),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -175,7 +179,7 @@ fun SafeDeleteConfirmationDialog(
                         if (summary.itemsToDelete.size > 30) {
                             item {
                                 Text(
-                                    text = "+ ${summary.itemsToDelete.size - 30} ملفات إضافية...",
+                                    text = strings.moreFilesNote(summary.itemsToDelete.size - 30),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -186,7 +190,7 @@ fun SafeDeleteConfirmationDialog(
 
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "ملاحظة أمان: الحذف نهائي ولا يمكن استرجاع الملفات بعد التأكيد.",
+                    text = strings.permanentDeleteWarning,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error
                 )
@@ -197,12 +201,12 @@ fun SafeDeleteConfirmationDialog(
                 onClick = onConfirm,
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
             ) {
-                Text("تأكيد الحذف النهائي")
+                Text(strings.confirmFinalDeleteBtn)
             }
         },
         dismissButton = {
             OutlinedButton(onClick = onDismiss) {
-                Text("إلغاء")
+                Text(strings.cancelBtn)
             }
         }
     )

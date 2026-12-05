@@ -2,36 +2,39 @@ package com.nabdh.storagecleaner.model
 
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import com.nabdh.storagecleaner.ui.i18n.AppLanguage
+import com.nabdh.storagecleaner.ui.i18n.BilingualText
 
-/**
- * الفئات السبع المعتمدة لتحليل الملفات على الهاتف.
- */
 enum class FileCategory(
+    val titleEn: String,
     val titleAr: String,
+    val descriptionEn: String,
     val descriptionAr: String
 ) {
-    IMAGES("الصور", "صور الكاميرا ولقطات الشاشة والرسوميات"),
-    VIDEOS("الفيديوهات", "مقاطع الفيديو المسجلة والمحملة"),
-    AUDIO("الصوتيات", "الملفات الصوتية والتسجيلات والموسيقى"),
-    DOCUMENTS("المستندات", "ملفات PDF وOffice والنصوص والجداول"),
-    APKS("التطبيقات (APK)", "حزم تثبيت التطبيقات المحملة القابلة للإزالة بعد التثبيت"),
-    TEMP("ملفات مؤقتة", "ملفات السجلات والنسخ الاحتياطية المؤقتة والمخلفات"),
-    OTHER("أخرى", "الملفات المضغوطة والملفات غير المصنفة")
+    IMAGES("Images", "الصور", "Camera photos, screenshots, and graphics", "صور الكاميرا ولقطات الشاشة والرسوميات"),
+    VIDEOS("Videos", "الفيديوهات", "Recorded clips and downloaded movies", "مقاطع الفيديو المسجلة والمحملة"),
+    AUDIO("Audio", "الصوتيات", "Music tracks, voice notes, and recordings", "الملفات الصوتية والتسجيلات والموسيقى"),
+    DOCUMENTS("Documents", "المستندات", "PDFs, Office files, text, and spreadsheets", "ملفات PDF وOffice والنصوص والجداول"),
+    APKS("App Packages (APK)", "التطبيقات (APK)", "Downloaded installer packages safe to remove after install", "حزم تثبيت التطبيقات المحملة القابلة للإزالة بعد التثبيت"),
+    TEMP("Temporary & Junk", "ملفات مؤقتة", "Logs, backup leftovers, thumbnails, and temp cache", "ملفات السجلات والنسخ الاحتياطية المؤقتة والمخلفات"),
+    OTHER("Other", "أخرى", "Compressed archives and uncategorized files", "الملفات المضغوطة والملفات غير المصنفة");
+
+    fun title(lang: AppLanguage): String = if (lang == AppLanguage.AR) titleAr else titleEn
+    fun description(lang: AppLanguage): String = if (lang == AppLanguage.AR) descriptionAr else descriptionEn
 }
 
-/**
- * مصدر الفحص الحالي للتعامل بمرونة مع الصلاحيات الممنوحة أو المرفوضة.
- */
-enum class ScanSourceMode(val labelAr: String) {
-    FULL_STORAGE("فحص شامل لوحدة التخزين المشتركة"),
-    SAF_FOLDER("فحص مجلد محدد عبر إطار الوصول للملفات (SAF)"),
-    MEDIA_ONLY("فحص الوسائط فقط (وضع الصلاحيات المحدودة)"),
-    NONE("لم يتم منح صلاحية وصول بعد")
+enum class ScanSourceMode(
+    val labelEn: String,
+    val labelAr: String
+) {
+    FULL_STORAGE("Full Shared Storage Scan", "فحص شامل لوحدة التخزين المشتركة"),
+    SAF_FOLDER("Scoped Folder Scan (SAF)", "فحص مجلد محدد عبر إطار الوصول للملفات (SAF)"),
+    MEDIA_ONLY("MediaStore Scan (Limited Access)", "فحص الوسائط فقط (وضع الصلاحيات المحدودة)"),
+    NONE("Storage permission not granted yet", "لم يتم منح صلاحية وصول بعد");
+
+    fun label(lang: AppLanguage): String = if (lang == AppLanguage.AR) labelAr else labelEn
 }
 
-/**
- * ملخص السعة الإجمالية والمستخدمة والمتاحة للجهاز.
- */
 data class StorageOverview(
     val totalBytes: Long = 0L,
     val usedBytes: Long = 0L,
@@ -41,9 +44,6 @@ data class StorageOverview(
         get() = if (totalBytes > 0L) (usedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
 }
 
-/**
- * عنصر ملف واحد تم تحليله في نظام الملفات أو عبر SAF / MediaStore.
- */
 data class AnalyzedFileItem(
     val id: String,
     val name: String,
@@ -56,9 +56,6 @@ data class AnalyzedFileItem(
     val isSafDocument: Boolean = false
 )
 
-/**
- * إحصائية فئة ملفات معينة (عدد الملفات + إجمالي الحجم + النسبة).
- */
 data class CategorySummary(
     val category: FileCategory,
     val fileCount: Int,
@@ -66,22 +63,15 @@ data class CategorySummary(
     val shareOfScanned: Float
 )
 
-/**
- * مجموعة ملفات متطابقة تماماً بالمحتوى عبر بصمة SHA-256.
- */
 data class DuplicateGroup(
     val sha256Hash: String,
     val sizePerFileBytes: Long,
     val files: List<AnalyzedFileItem>
 ) {
-    /** المساحة القابلة للاستعادة عند إبقاء نسخة أصلية واحدة وحذف النسخ المكررة */
     val reclaimableBytes: Long
         get() = if (files.size > 1) sizePerFileBytes * (files.size - 1) else 0L
 }
 
-/**
- * نتيجة الفحص الكاملة لوحدة التخزين.
- */
 data class StorageScanReport(
     val overview: StorageOverview,
     val scanMode: ScanSourceMode,
@@ -94,18 +84,12 @@ data class StorageScanReport(
     val duplicateGroups: List<DuplicateGroup>
 )
 
-/**
- * تقدم عملية الفحص الحي لعرضه للمستخدم أثناء التحليل.
- */
 data class ScanProgress(
-    val stageAr: String,
+    val stage: BilingualText,
     val scannedCount: Int = 0,
     val currentItem: String = ""
 )
 
-/**
- * بيانات حجم الكاش والتخزين لتطبيق مثبت واحد.
- */
 data class AppCacheInfo(
     val packageName: String,
     val appName: String,
@@ -116,9 +100,6 @@ data class AppCacheInfo(
     val icon: Drawable? = null
 )
 
-/**
- * ملخص شامل لحالة الكاش في الجهاز.
- */
 data class CacheAnalysisReport(
     val ownAppCacheBytes: Long,
     val sharedTempFilesBytes: Long,
@@ -128,23 +109,17 @@ data class CacheAnalysisReport(
     val usageAccessGranted: Boolean
 )
 
-/**
- * نوع عملية الحذف المطلوب تأكيدها في نافذة الحذف الآمن.
- */
 enum class DeleteActionType {
     SELECTED_FILES,
     DIRECT_CACHE_AND_TEMP
 }
 
-/**
- * ملخص تفصيلي يعرض للمستخدم قبل تنفيذ أي حذف نهائي.
- */
 data class PendingDeleteSummary(
     val actionType: DeleteActionType,
-    val titleAr: String,
+    val title: BilingualText,
     val itemsToDelete: List<AnalyzedFileItem>,
     val extraCacheBytes: Long = 0L,
-    val warningMessageAr: String? = null
+    val warningMessage: BilingualText? = null
 ) {
     val totalCount: Int
         get() = itemsToDelete.size + if (extraCacheBytes > 0L) 1 else 0
@@ -153,18 +128,12 @@ data class PendingDeleteSummary(
         get() = itemsToDelete.sumOf { it.sizeBytes } + extraCacheBytes
 }
 
-/**
- * نتيجة عملية الحذف الفعلي بعد التأكيد.
- */
 data class DeleteResult(
     val deletedCount: Int,
     val freedBytes: Long,
     val failedCount: Int
 )
 
-/**
- * حالة الصلاحيات الحالية عبر إصدارات أندرويد المختلفة.
- */
 data class AppPermissionsStatus(
     val hasFullFileAccess: Boolean = false,
     val hasMediaAccess: Boolean = false,

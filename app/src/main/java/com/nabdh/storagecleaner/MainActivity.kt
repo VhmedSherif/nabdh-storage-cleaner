@@ -15,15 +15,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nabdh.storagecleaner.ui.i18n.stringsFor
 import com.nabdh.storagecleaner.ui.screens.MainAppScaffold
 import com.nabdh.storagecleaner.ui.theme.NabdhStorageCleanerTheme
 import com.nabdh.storagecleaner.ui.viewmodel.MainViewModel
 import com.nabdh.storagecleaner.util.PermissionHelper
 
-/**
- * نقطة الدخول الرئيسية للتطبيق:
- * تربط مشغلات الصلاحيات وأنشطة النظام بـ MainViewModel مع إعادة التحقق التلقائي عند العودة للتطبيق.
- */
 class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
@@ -33,32 +30,30 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
-            NabdhStorageCleanerTheme {
-                val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+            NabdhStorageCleanerTheme(language = uiState.language) {
+                val strings = stringsFor(uiState.language)
                 val lifecycleOwner = LocalLifecycleOwner.current
 
-                // مشغل الصلاحيات التشغيلية القياسية (أندرويد 8-10، أو وسائط أندرويد 13+)
                 val runtimePermissionsLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.RequestMultiplePermissions()
                 ) { resultMap ->
                     viewModel.onRuntimePermissionResult(resultMap)
                 }
 
-                // مشغل شاشات إعدادات النظام (MANAGE_EXTERNAL_STORAGE / Usage Access / مسح كاش النظام)
                 val settingsActivityLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.StartActivityForResult()
                 ) {
                     viewModel.refreshPermissionsAndData()
                 }
 
-                // مشغل اختيار مجلد عبر Storage Access Framework عند رفض صلاحية كل الملفات
                 val safTreeLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.OpenDocumentTree()
                 ) { treeUri ->
                     viewModel.onSafFolderSelected(treeUri)
                 }
 
-                // تحديث الصلاحيات تلقائياً عند العودة من شاشة الإعدادات الخارجية
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
                         if (event == Lifecycle.Event.ON_RESUME) {
@@ -71,6 +66,7 @@ class MainActivity : ComponentActivity() {
 
                 MainAppScaffold(
                     uiState = uiState,
+                    onToggleLanguage = { viewModel.toggleLanguage() },
                     onRequestFullStoragePermission = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                             runCatching {
@@ -124,7 +120,7 @@ class MainActivity : ComponentActivity() {
                         }.onFailure {
                             Toast.makeText(
                                 this,
-                                "تعذر فتح نافذة تنظيف كاش النظام على هذا الجهاز.",
+                                strings.clearAllSystemFailedToast,
                                 Toast.LENGTH_LONG
                             ).show()
                         }
@@ -132,7 +128,7 @@ class MainActivity : ComponentActivity() {
                     onOpenSingleAppSettings = { pkg ->
                         Toast.makeText(
                             this,
-                            "اختر «التخزين وذاكرة التخزين المؤقت» ثم «مسح التخزين المؤقت»",
+                            strings.openAppCacheGuideToast,
                             Toast.LENGTH_LONG
                         ).show()
                         runCatching {

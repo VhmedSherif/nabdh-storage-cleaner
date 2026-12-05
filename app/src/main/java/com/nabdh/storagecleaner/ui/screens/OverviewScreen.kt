@@ -43,12 +43,10 @@ import com.nabdh.storagecleaner.ui.components.SelectableFileRow
 import com.nabdh.storagecleaner.ui.components.StorageGaugeCard
 import com.nabdh.storagecleaner.ui.components.accentColor
 import com.nabdh.storagecleaner.ui.components.iconVector
+import com.nabdh.storagecleaner.ui.i18n.LocalAppStrings
 import com.nabdh.storagecleaner.ui.viewmodel.MainUiState
 import com.nabdh.storagecleaner.util.FileFormatUtils
 
-/**
- * شاشة تحليل التخزين وتوزيع الفئات السبع مع إمكانية استعراض ملفات أي فئة وتحديدها للحذف الآمن.
- */
 @Composable
 fun OverviewScreen(
     uiState: MainUiState,
@@ -58,6 +56,8 @@ fun OverviewScreen(
     onSelectCategory: (FileCategory?) -> Unit,
     onToggleFileSelection: (String) -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val lang = strings.language
     val report = uiState.scanReport
     val hasAnyReadAccess = uiState.permissions.hasFullFileAccess ||
         uiState.permissions.hasSafTreeAccess ||
@@ -71,8 +71,8 @@ fun OverviewScreen(
         item {
             StorageGaugeCard(
                 overview = uiState.storageOverview,
-                scanModeLabel = report?.scanMode?.labelAr
-                    ?: if (hasAnyReadAccess) "جاهز لبدء الفحص الشامل" else "يتطلب صلاحية وصول لتحليل الفئات"
+                scanModeLabel = report?.scanMode?.label(lang)
+                    ?: if (hasAnyReadAccess) strings.readyToScan else strings.permissionRequiredForCategories
             )
         }
 
@@ -96,12 +96,12 @@ fun OverviewScreen(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "اختر طريقة الوصول للملفات المناسبة لك",
+                                text = strings.chooseAccessMethodTitle,
                                 style = MaterialTheme.typography.titleMedium
                             )
                         }
                         Text(
-                            text = "لتحليل جميع فئات الملفات واكتشاف المكررات بدقة، يوصى بمنح صلاحية إدارة الملفات. وإذا فضلت عدم منح وصول كامل، يمكنك اختيار مجلد واحد فقط عبر إطار الوصول الآمن (SAF).",
+                            text = strings.chooseAccessMethodDesc,
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -109,7 +109,7 @@ fun OverviewScreen(
                                 onClick = onRequestFullStoragePermission,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("منح وصول كامل")
+                                Text(strings.grantFullAccessBtn)
                             }
                             OutlinedButton(
                                 onClick = onRequestSafFolder,
@@ -117,7 +117,7 @@ fun OverviewScreen(
                             ) {
                                 Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("اختيار مجلد (SAF)")
+                                Text(strings.pickSafFolderBtn)
                             }
                         }
                     }
@@ -136,7 +136,7 @@ fun OverviewScreen(
                     ) {
                         Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (report == null) "بدء تحليل الملفات" else "إعادة فحص التخزين")
+                        Text(if (report == null) strings.startAnalysisBtn else strings.rescanStorageBtn)
                     }
                     OutlinedButton(
                         onClick = onRequestSafFolder,
@@ -144,7 +144,7 @@ fun OverviewScreen(
                     ) {
                         Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("مجلد SAF")
+                        Text(strings.safFolderShortBtn)
                     }
                 }
             }
@@ -152,16 +152,13 @@ fun OverviewScreen(
 
         if (report != null) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "تحليل الفئات (${report.totalScannedFiles} ملف • ${FileFormatUtils.formatSizeAr(report.totalScannedBytes)})",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                }
+                Text(
+                    text = strings.categoryHeader(
+                        report.totalScannedFiles,
+                        FileFormatUtils.formatSize(report.totalScannedBytes, lang)
+                    ),
+                    style = MaterialTheme.typography.titleMedium
+                )
             }
 
             items(report.categories, key = { it.category.name }) { summary ->
@@ -187,12 +184,12 @@ fun OverviewScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "ملفات فئة ${inspectedCategory.titleAr} (${categoryFiles.size})",
+                            text = strings.categoryFilesHeader(inspectedCategory.title(lang), categoryFiles.size),
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.primary
                         )
                         IconButton(onClick = { onSelectCategory(null) }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "إغلاق الفئة")
+                            Icon(Icons.Outlined.Close, contentDescription = strings.closeCategoryTooltip)
                         }
                     }
                 }
@@ -200,7 +197,7 @@ fun OverviewScreen(
                 if (categoryFiles.isEmpty()) {
                     item {
                         Text(
-                            text = "لا توجد ملفات ضمن هذه الفئة في نطاق الفحص الحالي.",
+                            text = strings.emptyCategoryMsg,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -225,7 +222,11 @@ private fun CategorySummaryCard(
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val lang = strings.language
     val accent = summary.category.accentColor()
+    val title = summary.category.title(lang)
+
     Card(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
@@ -250,7 +251,7 @@ private fun CategorySummaryCard(
                 ) {
                     Icon(
                         imageVector = summary.category.iconVector(),
-                        contentDescription = summary.category.titleAr,
+                        contentDescription = title,
                         tint = accent,
                         modifier = Modifier.size(22.dp)
                     )
@@ -258,11 +259,11 @@ private fun CategorySummaryCard(
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = summary.category.titleAr,
+                        text = title,
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = "${summary.fileCount} ملف • ${summary.category.descriptionAr}",
+                        text = strings.fileCountWithDesc(summary.fileCount, summary.category.description(lang)),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -270,7 +271,7 @@ private fun CategorySummaryCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = FileFormatUtils.formatSizeAr(summary.totalBytes),
+                        text = FileFormatUtils.formatSize(summary.totalBytes, lang),
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = accent

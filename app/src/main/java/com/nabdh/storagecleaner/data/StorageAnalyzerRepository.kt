@@ -17,6 +17,7 @@ import com.nabdh.storagecleaner.model.ScanProgress
 import com.nabdh.storagecleaner.model.ScanSourceMode
 import com.nabdh.storagecleaner.model.StorageOverview
 import com.nabdh.storagecleaner.model.StorageScanReport
+import com.nabdh.storagecleaner.ui.i18n.BilingualText
 import com.nabdh.storagecleaner.util.FileFormatUtils
 import com.nabdh.storagecleaner.util.HashUtils
 import com.nabdh.storagecleaner.util.PermissionHelper
@@ -27,14 +28,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.file.Files
 
-/**
- * مستودع تحليل المساحة وتصنيف الملفات واكتشاف الملفات الكبيرة والمكررة والحذف الآمن.
- */
 class StorageAnalyzerRepository(private val context: Context) {
 
-    /**
-     * قراءة إجمالي مساحة التخزين والمساحة المستخدمة والمتاحة بدقة عبر StorageStatsManager مع بديل StatFs.
-     */
     fun readStorageOverview(): StorageOverview {
         return runCatching {
             val storageStatsManager =
@@ -58,12 +53,9 @@ class StorageAnalyzerRepository(private val context: Context) {
         }
     }
 
-    /**
-     * تنفيذ فحص كامل حسب الصلاحية المتاحة (كل الملفات، مجلد SAF، أو الوسائط فقط).
-     */
     suspend fun analyzeStorage(
         safTreeUri: Uri?,
-        largeFileMinBytes: Long = 10L * 1024L * 1024L, // 10 MB افتراضياً
+        largeFileMinBytes: Long = 10L * 1024L * 1024L,
         onProgress: suspend (ScanProgress) -> Unit
     ): StorageScanReport = withContext(Dispatchers.IO) {
         val overview = readStorageOverview()
@@ -76,30 +68,33 @@ class StorageAnalyzerRepository(private val context: Context) {
             }
             safTreeUri != null -> {
                 val treeDoc = DocumentFile.fromTreeUri(context, safTreeUri)
-                val label = treeDoc?.name ?: safTreeUri.lastPathSegment ?: "مجلد مختار"
+                val label = treeDoc?.name ?: safTreeUri.lastPathSegment ?: "SAF"
                 val items = if (treeDoc != null) scanSafTree(treeDoc, label, onProgress) else emptyList()
                 Triple(ScanSourceMode.SAF_FOLDER, label, items)
             }
             PermissionHelper.hasPartialMediaAccess(context) -> {
                 val items = scanMediaStoreFallback(onProgress)
-                Triple(ScanSourceMode.MEDIA_ONLY, "مكتبة الوسائط المشتركة", items)
+                Triple(ScanSourceMode.MEDIA_ONLY, "MediaStore", items)
             }
             else -> {
-                Triple(ScanSourceMode.NONE, "غير متاح قبل منح الصلاحية", emptyList())
+                Triple(ScanSourceMode.NONE, "-", emptyList())
             }
         }
 
         currentCoroutineContext().ensureActive()
         onProgress(
             ScanProgress(
-                stageAr = "جارٍ مطابقة بصمات SHA-256 لاكتشاف الملفات المكررة...",
+                stage = BilingualText(
+                    en = "Matching SHA-256 hashes to find duplicate files...",
+                    ar = "جارٍ مطابقة بصمات SHA-256 لاكتشاف الملفات المكررة..."
+                ),
                 scannedCount = collectedFiles.size
             )
         )
 
         val duplicateGroups = HashUtils.findDuplicateGroups(
             items = collectedFiles,
-            minFileSizeBytes = 1024L, // تجاهل الملفات الأصغر من 1 كيلوبايت في المكررات
+            minFileSizeBytes = 1024L,
             streamOpener = { item ->
                 item.contentUri?.let { uri -> context.contentResolver.openInputStream(uri) }
             },
@@ -107,7 +102,10 @@ class StorageAnalyzerRepository(private val context: Context) {
                 if (count % 15 == 0) {
                     onProgress(
                         ScanProgress(
-                            stageAr = "فحص التجزئة (SHA-256) للملفات المتشابهة بالحجم...",
+                            stage = BilingualText(
+                                en = "Computing SHA-256 digest for same-size candidates...",
+                                ar = "فحص التجزئة (SHA-256) للملفات المتشابهة بالحجم..."
+                            ),
                             scannedCount = count,
                             currentItem = fileName
                         )
@@ -154,9 +152,6 @@ class StorageAnalyzerRepository(private val context: Context) {
         )
     }
 
-    /**
-     * مسح شجرة وحدة التخزين المشتركة مع تخطي مجلدات النظام المحمية (/Android/data و /Android/obb) والروابط الرمزية.
-     */
     private suspend fun scanFileSystemRoot(
         rootDir: File,
         onProgress: suspend (ScanProgress) -> Unit
@@ -203,7 +198,10 @@ class StorageAnalyzerRepository(private val context: Context) {
                 if (results.size % 120 == 0) {
                     onProgress(
                         ScanProgress(
-                            stageAr = "جارٍ مسح الملفات وتصنيفها...",
+                            stage = BilingualText(
+                                en = "Indexing & classifying files...",
+                                ar = "جارٍ مسح الملفات وتصنيفها..."
+                            ),
                             scannedCount = results.size,
                             currentItem = relPath
                         )
@@ -214,9 +212,6 @@ class StorageAnalyzerRepository(private val context: Context) {
         return results
     }
 
-    /**
-     * مسح شجرة مجلد مختار عبر Storage Access Framework (عند رفض صلاحية كل الملفات).
-     */
     private suspend fun scanSafTree(
         rootDoc: DocumentFile,
         rootLabel: String,
@@ -232,11 +227,11 @@ class StorageAnalyzerRepository(private val context: Context) {
             if (doc.isDirectory) {
                 val children = runCatching { doc.listFiles() }.getOrDefault(emptyArray())
                 for (child in children) {
-                    val childName = child.name ?: "عنصر"
+                    val childName = child.name ?: "item"
                     stack.addLast(child to "$currentPath/$childName")
                 }
             } else if (doc.isFile) {
-                val name = doc.name ?: "ملف_بدون_اسم"
+                val name = doc.name ?: "unnamed_file"
                 val size = doc.length()
                 val category = FileFormatUtils.classifyFile(name, currentPath)
                 results.add(
@@ -254,7 +249,10 @@ class StorageAnalyzerRepository(private val context: Context) {
                 if (results.size % 40 == 0) {
                     onProgress(
                         ScanProgress(
-                            stageAr = "جارٍ تحليل المجلد المختار عبر SAF...",
+                            stage = BilingualText(
+                                en = "Scanning selected SAF folder...",
+                                ar = "جارٍ تحليل المجلد المختار عبر SAF..."
+                            ),
                             scannedCount = results.size,
                             currentItem = currentPath
                         )
@@ -265,17 +263,14 @@ class StorageAnalyzerRepository(private val context: Context) {
         return results
     }
 
-    /**
-     * مسح الوسائط عبر MediaStore عند منح صلاحيات الوسائط الجزئية فقط في أندرويد 13+.
-     */
     private suspend fun scanMediaStoreFallback(
         onProgress: suspend (ScanProgress) -> Unit
     ): List<AnalyzedFileItem> {
         val results = mutableListOf<AnalyzedFileItem>()
         val queries = listOf(
-            Triple(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, FileCategory.IMAGES, "الصور"),
-            Triple(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, FileCategory.VIDEOS, "الفيديوهات"),
-            Triple(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, FileCategory.AUDIO, "الصوتيات")
+            Triple(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, FileCategory.IMAGES, BilingualText("Images", "الصور")),
+            Triple(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, FileCategory.VIDEOS, BilingualText("Videos", "الفيديوهات")),
+            Triple(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, FileCategory.AUDIO, BilingualText("Audio", "الصوتيات"))
         )
 
         val projection = arrayOf(
@@ -288,7 +283,15 @@ class StorageAnalyzerRepository(private val context: Context) {
 
         for ((collectionUri, defaultCategory, label) in queries) {
             currentCoroutineContext().ensureActive()
-            onProgress(ScanProgress(stageAr = "جارٍ فحص $label...", scannedCount = results.size))
+            onProgress(
+                ScanProgress(
+                    stage = BilingualText(
+                        en = "Scanning ${label.en}...",
+                        ar = "جارٍ فحص ${label.ar}..."
+                    ),
+                    scannedCount = results.size
+                )
+            )
             runCatching {
                 context.contentResolver.query(
                     collectionUri,
@@ -331,9 +334,6 @@ class StorageAnalyzerRepository(private val context: Context) {
         return results
     }
 
-    /**
-     * حذف قائمة ملفات بعد التأكيد الصريح من المستخدم وإرجاع ملخص المساحة المستعادة فعلياً.
-     */
     suspend fun deleteFilesSafely(items: List<AnalyzedFileItem>): DeleteResult = withContext(Dispatchers.IO) {
         var deletedCount = 0
         var freedBytes = 0L

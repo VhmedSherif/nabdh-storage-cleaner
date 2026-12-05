@@ -38,12 +38,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.nabdh.storagecleaner.model.DuplicateGroup
 import com.nabdh.storagecleaner.ui.components.SelectableFileRow
+import com.nabdh.storagecleaner.ui.i18n.LocalAppStrings
 import com.nabdh.storagecleaner.ui.viewmodel.MainUiState
 import com.nabdh.storagecleaner.util.FileFormatUtils
 
-/**
- * شاشة الملفات الكبيرة والملفات المكررة المكتشفة عبر بصمة SHA-256.
- */
 @Composable
 fun LargeAndDuplicatesScreen(
     uiState: MainUiState,
@@ -51,6 +49,8 @@ fun LargeAndDuplicatesScreen(
     onToggleFileSelection: (String) -> Unit,
     onAutoSelectDuplicates: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val lang = strings.language
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
     val report = uiState.scanReport
 
@@ -66,7 +66,7 @@ fun LargeAndDuplicatesScreen(
                 shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
                 icon = { Icon(Icons.Outlined.Storage, contentDescription = null) }
             ) {
-                Text("الملفات الكبيرة")
+                Text(strings.tabLargeFiles)
             }
             SegmentedButton(
                 selected = activeTab == 1,
@@ -75,7 +75,7 @@ fun LargeAndDuplicatesScreen(
                 icon = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) }
             ) {
                 val dupCount = report?.duplicateGroups?.size ?: 0
-                Text("المكررة ($dupCount)")
+                Text("${strings.tabDuplicatesPrefix} ($dupCount)")
             }
         }
 
@@ -87,7 +87,7 @@ fun LargeAndDuplicatesScreen(
                 shape = RoundedCornerShape(16.dp)
             ) {
                 Text(
-                    text = "يرجى تشغيل تحليل التخزين أولاً من تبويب «التحليل» لاستخراج الملفات الكبيرة وحساب بصمات التجزئة (SHA-256) للملفات المكررة.",
+                    text = strings.runScanFirstMsg,
                     style = MaterialTheme.typography.bodyLarge,
                     modifier = Modifier.padding(20.dp)
                 )
@@ -107,7 +107,7 @@ fun LargeAndDuplicatesScreen(
                     FilterChip(
                         selected = uiState.largeFileThresholdMb == thresholdMb,
                         onClick = { onThresholdChange(thresholdMb) },
-                        label = { Text("> $thresholdMb م.ب") }
+                        label = { Text(strings.filterChipMb(thresholdMb)) }
                     )
                 }
             }
@@ -117,7 +117,7 @@ fun LargeAndDuplicatesScreen(
             if (filteredLargeFiles.isEmpty()) {
                 Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                     Text(
-                        text = "لا توجد ملفات يتجاوز حجمها ${uiState.largeFileThresholdMb} م.ب في نطاق الفحص الحالي.",
+                        text = strings.noLargeFilesAbove(uiState.largeFileThresholdMb),
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.padding(18.dp)
                     )
@@ -144,7 +144,7 @@ fun LargeAndDuplicatesScreen(
             if (groups.isEmpty()) {
                 Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                     Text(
-                        text = "ممتاز! لم يتم العثور على أي ملفات مكررة متطابقة البصمة (SHA-256) في نطاق الفحص الحالي.",
+                        text = strings.noDuplicatesFoundMsg,
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.padding(18.dp)
                     )
@@ -162,17 +162,20 @@ fun LargeAndDuplicatesScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "تم العثور على ${groups.size} مجموعة مكررة • قابلة للاستعادة: ${FileFormatUtils.formatSizeAr(totalReclaimable)}",
+                            text = strings.duplicateSummaryHeader(
+                                groups.size,
+                                FileFormatUtils.formatSize(totalReclaimable, lang)
+                            ),
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "المقارنة تمت عبر التجزئة الكاملة (SHA-256) لضمان تطابق المحتوى 100% وليس الاسم فقط.",
+                            text = strings.sha256VerifiedDesc,
                             style = MaterialTheme.typography.bodyMedium
                         )
                         OutlinedButton(onClick = onAutoSelectDuplicates) {
                             Icon(Icons.Outlined.AutoFixHigh, contentDescription = null)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("تحديد النسخ المكررة تلقائياً (مع إبقاء نسخة أصلية)")
+                            Text(strings.autoSelectDuplicatesBtn)
                         }
                     }
                 }
@@ -203,6 +206,9 @@ private fun DuplicateGroupCard(
     selectedIds: Set<String>,
     onToggleFile: (String) -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val lang = strings.language
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -218,11 +224,11 @@ private fun DuplicateGroupCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${group.files.size} نسخ متطابقة • SHA-256: ${group.sha256Hash.take(10)}…",
+                    text = strings.duplicateGroupHeader(group.files.size, group.sha256Hash.take(10)),
                     style = MaterialTheme.typography.labelLarge
                 )
                 Text(
-                    text = "توفير ${FileFormatUtils.formatSizeAr(group.reclaimableBytes)}",
+                    text = strings.saveAmountBadge(FileFormatUtils.formatSize(group.reclaimableBytes, lang)),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -233,7 +239,7 @@ private fun DuplicateGroupCard(
                 SelectableFileRow(
                     item = fileItem,
                     isSelected = fileItem.id in selectedIds,
-                    badgeText = if (index == 0) "أصل مقترح إبقاؤه" else "نسخة مكررة",
+                    badgeText = if (index == 0) strings.originalKeepBadge else strings.duplicateCopyBadge,
                     onToggle = { onToggleFile(fileItem.id) }
                 )
             }

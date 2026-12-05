@@ -47,14 +47,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nabdh.storagecleaner.model.AppCacheInfo
+import com.nabdh.storagecleaner.ui.i18n.LocalAppStrings
 import com.nabdh.storagecleaner.ui.viewmodel.MainUiState
 import com.nabdh.storagecleaner.util.FileFormatUtils
 
-/**
- * شاشة تنظيف الكاش:
- * تعرض حجم الكاش الإجمالي ولكل تطبيق، وتتيح التنظيف المباشر، التنظيف الشامل عبر حوار النظام،
- * أو فتح شاشة تخزين تطبيق بعينه، مع شرح صريح لقيود أندرويد الحديثة.
- */
 @Composable
 fun CacheCleanerScreen(
     uiState: MainUiState,
@@ -65,6 +61,8 @@ fun CacheCleanerScreen(
     onOpenSingleAppCacheSettings: (String) -> Unit,
     onToggleHideSystemApps: (Boolean) -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val lang = strings.language
     val cacheReport = uiState.cacheReport
     val directCleanableBytes = (cacheReport?.ownAppCacheBytes ?: 0L) + (cacheReport?.sharedTempFilesBytes ?: 0L)
 
@@ -73,7 +71,6 @@ fun CacheCleanerScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // بطاقة ملخص الكاش وأزرار التنظيف
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -92,23 +89,23 @@ fun CacheCleanerScreen(
                     ) {
                         Column {
                             Text(
-                                text = "إجمالي كاش التطبيقات المكتشف",
+                                text = strings.totalDetectedCacheLabel,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = FileFormatUtils.formatSizeAr(cacheReport?.totalAppsCacheBytes ?: 0L),
+                                text = FileFormatUtils.formatSize(cacheReport?.totalAppsCacheBytes ?: 0L, lang),
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
                         IconButton(onClick = onRefreshCache, enabled = !uiState.isScanningCache) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = "تحديث الكاش")
+                            Icon(Icons.Outlined.Refresh, contentDescription = strings.refreshCacheTooltip)
                         }
                     }
 
                     Text(
-                        text = "قابلة للتنظيف المباشر الفوري (كاش التطبيق + الملفات المؤقتة المشتركة): ${FileFormatUtils.formatSizeAr(directCleanableBytes)}",
+                        text = strings.directCleanableSubtitle(FileFormatUtils.formatSize(directCleanableBytes, lang)),
                         style = MaterialTheme.typography.bodyMedium
                     )
 
@@ -122,7 +119,7 @@ fun CacheCleanerScreen(
                         ) {
                             Icon(Icons.Outlined.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("مسح كاش كل التطبيقات")
+                            Text(strings.clearAllAppsCacheBtn)
                         }
                         OutlinedButton(
                             onClick = onCleanDirectCacheAndTemp,
@@ -130,14 +127,13 @@ fun CacheCleanerScreen(
                         ) {
                             Icon(Icons.Outlined.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("تنظيف المباشر")
+                            Text(strings.cleanDirectBtn)
                         }
                     }
                 }
             }
         }
 
-        // بطاقة التوضيح التقني الصريح لما يسمح به أندرويد وما يقيده
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -158,27 +154,17 @@ fun CacheCleanerScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "ما يمكن وما لا يمكن تنظيفه في أندرويد الحديث",
+                            text = strings.androidCacheLimitsTitle,
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
-                    Text(
-                        text = "• ما ينظف مباشرةً بتأكيدك: كاش التطبيق الحالي وجميع الملفات المؤقتة (.tmp/.log/.bak) في المساحة المشتركة.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Text(
-                        text = "• كاش كل التطبيقات دفعة واحدة: يستدعي نافذة أندرويد الرسمية (ACTION_CLEAR_APP_CACHE في أندرويد 11+) لمسح الكاش المؤقت بأمان عبر النظام.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Text(
-                        text = "• كاش تطبيق بعينه: يمنع أندرويد 6.0+ أي تطبيق خارجي من حذف مجلد الكاش الخاص بالتطبيقات الأخرى مباشرةً لحماية الخصوصية، لذا يفتح لك زر التطبيق شاشة التخزين الخاصة به لمسحه بنقرة واحدة.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
+                    Text(text = strings.androidCacheBulletDirect, style = MaterialTheme.typography.bodyMedium)
+                    Text(text = strings.androidCacheBulletSystem, style = MaterialTheme.typography.bodyMedium)
+                    Text(text = strings.androidCacheBulletPerApp, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
 
-        // طلب صلاحية إحصاءات الاستخدام إذا لم تكن ممنوحة
         if (cacheReport == null || !cacheReport.usageAccessGranted) {
             item {
                 Card(
@@ -196,16 +182,16 @@ fun CacheCleanerScreen(
                             Icon(Icons.Outlined.Lock, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "مطلوب إذن «بيانات الاستخدام» لعرض كاش كل تطبيق",
+                                text = strings.usageAccessRequiredTitle,
                                 style = MaterialTheme.typography.titleMedium
                             )
                         }
                         Text(
-                            text = "يفرِض نظام أندرويد 8.0+ صلاحية PACKAGE_USAGE_STATS للسماح بقراءة حجم الكاش لكل تطبيق عبر خدمة StorageStatsManager دون الوصول لبياناتك الشخصية.",
+                            text = strings.usageAccessRequiredDesc,
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Button(onClick = onRequestUsagePermission) {
-                            Text("تفعيل إذن إحصاءات الاستخدام")
+                            Text(strings.enableUsageAccessBtn)
                         }
                     }
                 }
@@ -224,13 +210,13 @@ fun CacheCleanerScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "التطبيقات الأعلى استهلاكاً للكاش (${displayedApps.size})",
+                        text = strings.topCacheAppsHeader(displayedApps.size),
                         style = MaterialTheme.typography.titleMedium
                     )
                     FilterChip(
                         selected = uiState.hideSystemAppsInCache,
                         onClick = { onToggleHideSystemApps(!uiState.hideSystemAppsInCache) },
-                        label = { Text("إخفاء تطبيقات النظام") }
+                        label = { Text(strings.hideSystemAppsChip) }
                     )
                 }
             }
@@ -239,7 +225,7 @@ fun CacheCleanerScreen(
                 item {
                     Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
                         Text(
-                            text = "لا توجد تطبيقات تحتوي على كاش مؤقت ملحوظ حالياً (تم فحص ${cacheReport.allScannedAppsCount} تطبيق).",
+                            text = strings.noAppsWithCacheMsg(cacheReport.allScannedAppsCount),
                             style = MaterialTheme.typography.bodyLarge,
                             modifier = Modifier.padding(16.dp)
                         )
@@ -262,6 +248,8 @@ private fun AppCacheItemCard(
     app: AppCacheInfo,
     onOpenSettings: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val lang = strings.language
     val iconBitmap = remember(app.packageName, app.icon) {
         app.icon?.toSafeBitmap(96)?.asImageBitmap()
     }
@@ -319,7 +307,10 @@ private fun AppCacheItemCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "كاش مؤقت: ${FileFormatUtils.formatSizeAr(app.cacheBytes)} • التطبيق: ${FileFormatUtils.formatSizeAr(app.appBytes)}",
+                    text = strings.appCacheLine(
+                        FileFormatUtils.formatSize(app.cacheBytes, lang),
+                        FileFormatUtils.formatSize(app.appBytes, lang)
+                    ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold
@@ -327,7 +318,7 @@ private fun AppCacheItemCard(
             }
 
             OutlinedButton(onClick = onOpenSettings) {
-                Text("تنظيف")
+                Text(strings.cleanSingleAppBtn)
                 Spacer(modifier = Modifier.width(4.dp))
                 Icon(
                     imageVector = Icons.AutoMirrored.Outlined.OpenInNew,

@@ -1,15 +1,13 @@
 package com.nabdh.storagecleaner.util
 
 import com.nabdh.storagecleaner.model.FileCategory
+import com.nabdh.storagecleaner.ui.i18n.AppLanguage
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.ln
 import kotlin.math.pow
 
-/**
- * أدوات تصنيف الملفات وتنسيق الأحجام والتواريخ باللغة العربية.
- */
 object FileFormatUtils {
 
     private val imageExtensions = setOf(
@@ -37,9 +35,6 @@ object FileFormatUtils {
         "tmp", "temp", "log", "bak", "old", "cache", "exo", "part", "crdownload", "thumbnails"
     )
 
-    /**
-     * تصنيف الملف إلى إحدى الفئات السبع بناءً على الاسم والامتداد.
-     */
     fun classifyFile(fileName: String, relativePath: String = ""): FileCategory {
         val lowerName = fileName.lowercase(Locale.ROOT)
         val lowerPath = relativePath.lowercase(Locale.ROOT)
@@ -69,13 +64,14 @@ object FileFormatUtils {
         }
     }
 
-    /**
-     * تنسيق حجم الملفات بصيغة عربية مقروءة (بايت، ك.ب، م.ب، ج.ب، ت.ب).
-     */
-    fun formatSizeAr(bytes: Long): String {
+    fun formatSize(bytes: Long, language: AppLanguage = AppLanguage.EN): String {
         val safeBytes = bytes.coerceAtLeast(0L)
-        if (safeBytes < 1024L) return "$safeBytes بايت"
-        val units = arrayOf("بايت", "ك.ب", "م.ب", "ج.ب", "ت.ب")
+        val units = if (language == AppLanguage.AR) {
+            arrayOf("بايت", "ك.ب", "م.ب", "ج.ب", "ت.ب")
+        } else {
+            arrayOf("B", "KB", "MB", "GB", "TB")
+        }
+        if (safeBytes < 1024L) return "$safeBytes ${units[0]}"
         val exp = (ln(safeBytes.toDouble()) / ln(1024.0)).toInt().coerceIn(1, units.lastIndex)
         val value = safeBytes / 1024.0.pow(exp.toDouble())
         val formatted = if (exp >= 3) {
@@ -86,12 +82,14 @@ object FileFormatUtils {
         return "$formatted ${units[exp]}"
     }
 
-    /**
-     * تنسيق طابع الوقت بالميللي ثانية إلى تاريخ مقروء.
-     */
-    fun formatDateAr(timestampMillis: Long): String {
-        if (timestampMillis <= 0L) return "غير معروف"
-        val formatter = SimpleDateFormat("yyyy/MM/dd - HH:mm", Locale("ar"))
+    fun formatSizeAr(bytes: Long): String = formatSize(bytes, AppLanguage.AR)
+
+    fun formatDate(timestampMillis: Long, language: AppLanguage = AppLanguage.EN): String {
+        if (timestampMillis <= 0L) {
+            return if (language == AppLanguage.AR) "غير معروف" else "Unknown"
+        }
+        val locale = if (language == AppLanguage.AR) Locale("ar") else Locale.US
+        val formatter = SimpleDateFormat("yyyy/MM/dd - HH:mm", locale)
         return formatter.format(Date(timestampMillis))
     }
 }

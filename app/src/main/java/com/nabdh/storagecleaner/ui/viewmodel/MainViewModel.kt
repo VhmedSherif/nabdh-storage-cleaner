@@ -1,6 +1,7 @@
 package com.nabdh.storagecleaner.ui.viewmodel
 
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
@@ -8,7 +9,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.nabdh.storagecleaner.data.CacheCleanerRepository
 import com.nabdh.storagecleaner.data.StorageAnalyzerRepository
-import com.nabdh.storagecleaner.model.AnalyzedFileItem
 import com.nabdh.storagecleaner.model.AppPermissionsStatus
 import com.nabdh.storagecleaner.model.CacheAnalysisReport
 import com.nabdh.storagecleaner.model.DeleteActionType
@@ -17,6 +17,8 @@ import com.nabdh.storagecleaner.model.PendingDeleteSummary
 import com.nabdh.storagecleaner.model.ScanProgress
 import com.nabdh.storagecleaner.model.StorageOverview
 import com.nabdh.storagecleaner.model.StorageScanReport
+import com.nabdh.storagecleaner.ui.i18n.AppLanguage
+import com.nabdh.storagecleaner.ui.i18n.BilingualText
 import com.nabdh.storagecleaner.util.FileFormatUtils
 import com.nabdh.storagecleaner.util.PermissionHelper
 import kotlinx.coroutines.Job
@@ -26,10 +28,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/**
- * الحالة المركزية الموحدة لواجهة المستخدم (Unidirectional Data Flow).
- */
 data class MainUiState(
+    val language: AppLanguage = AppLanguage.EN,
     val permissions: AppPermissionsStatus = AppPermissionsStatus(),
     val safTreeUri: Uri? = null,
     val storageOverview: StorageOverview = StorageOverview(),
@@ -44,17 +44,20 @@ data class MainUiState(
     val selectedCategoryFilter: FileCategory? = null,
     val hideSystemAppsInCache: Boolean = false,
     val pendingDeleteSummary: PendingDeleteSummary? = null,
-    val userBannerMessage: String? = null,
-    val errorMessage: String? = null,
-    val permissionDeniedNotice: String? = null
+    val userBannerMessage: BilingualText? = null,
+    val errorMessage: BilingualText? = null,
+    val permissionDeniedNotice: BilingualText? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val storageRepo = StorageAnalyzerRepository(application.applicationContext)
     private val cacheRepo = CacheCleanerRepository(application.applicationContext)
 
-    private val _uiState = MutableStateFlow(MainUiState())
+    private val initialLang = AppLanguage.fromCodeOrSystem(prefs.getString(KEY_LANGUAGE, null))
+
+    private val _uiState = MutableStateFlow(MainUiState(language = initialLang))
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
     private var scanJob: Job? = null
@@ -64,8 +67,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * تحديث حالة الصلاحيات وقراءة نظرة التخزين والكاش، وبدء فحص الملفات تلقائياً إذا كانت الصلاحية متوفرة.
+     * Toggle instantly between English (LTR) and Arabic (RTL) and persist choice.
      */
+    fun toggleLanguage() {
+        val next = _uiState.value.language.toggled()
+        prefs.edit().putString(KEY_LANGUAGE, next.code).apply()
+        _uiState.update { it.copy(language = next) }
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        prefs.edit().putString(KEY_LANGUAGE, language.code).apply()
+        _uiState.update { it.copy(language = language) }
+    }
+
     fun refreshPermissionsAndData() {
         val ctx = getApplication<Application>().applicationContext
         val currentSafUri = _uiState.value.safTreeUri
@@ -100,13 +114,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * حفظ مجلد تم اختياره عبر Storage Access Framework كبديل مرن عند رفض صلاحية كل الملفات.
-     */
     fun onSafFolderSelected(uri: Uri?) {
         if (uri == null) {
             _uiState.update {
-                it.copy(permissionDeniedNotice = "لم يتم اختيار مجلد؛ يمكنك المحاولة مجدداً أو منح صلاحية إدارة الملفات في أي وقت.")
+                it.copy(
+                    permissionDeniedNotice = BilingualText(
+                        en = "No folder selected. You can pick a folder anytime or enable All-Files Access.",
+                        ar = "لم يتم اختيار مجلد؛ يمكنك المحاولة مجدداً أو منح صلاحية إدارة الملفات في أي وقت."
+                    )
+                )
             }
             return
         }
@@ -115,21 +131,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             ctx.contentResolver.takePersistableUriPermission(uri, takeFlags)
         }
-        val label = DocumentFile.fromTreeUri(ctx, uri)?.name ?: uri.lastPathSegment ?: "مجلد مختار"
+        val label = DocumentFile.fromTreeUri(ctx, uri)?.name ?: uri.lastPathSegment ?: "SAF"
         _uiState.update {
             it.copy(
                 safTreeUri = uri,
                 permissions = it.permissions.copy(hasSafTreeAccess = true, safTreeLabel = label),
                 permissionDeniedNotice = null,
-                userBannerMessage = "تم ربط المجلد «$label» بنجاح عبر إطار الوصول الآمن (SAF)."
+                userBannerMessage = BilingualText(
+                    en = "Linked folder '$label' successfully via SAF.",
+                    ar = "تم ربط المجلد «$label» بنجاح عبر إطار الوصول الآمن (SAF)."
+                )
             )
         }
         startStorageAnalysis()
     }
 
-    /**
-     * التعامل اللطيف مع رفض الصلاحيات التشغيلية مع شرح الخيارات البديلة.
-     */
     fun onRuntimePermissionResult(grantedMap: Map<String, Boolean>) {
         val anyGranted = grantedMap.values.any { it }
         if (anyGranted) {
@@ -138,15 +154,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             _uiState.update {
                 it.copy(
-                    permissionDeniedNotice = "تم رفض صلاحية الوصول للوسائط. يظل بإمكانك اختيار مجلد محدد عبر زر «اختيار مجلد (SAF)» أو تنظيف الكاش المؤقت دون منح وصول شامل."
+                    permissionDeniedNotice = BilingualText(
+                        en = "Media permission was declined. You can still pick a specific folder via SAF or clean cache safely.",
+                        ar = "تم رفض صلاحية الوصول للوسائط. يظل بإمكانك اختيار مجلد محدد عبر زر «اختيار مجلد (SAF)» أو تنظيف الكاش المؤقت دون منح وصول شامل."
+                    )
                 )
             }
         }
     }
 
-    /**
-     * تشغيل محرك تحليل الملفات واكتشاف الملفات الكبيرة والمكررة بالتجزئة.
-     */
     fun startStorageAnalysis() {
         if (_uiState.value.isScanningStorage) return
         scanJob?.cancel()
@@ -156,7 +172,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isScanningStorage = true,
                     errorMessage = null,
                     selectedFileIds = emptySet(),
-                    scanProgress = ScanProgress("بدء فحص وحدة التخزين...")
+                    scanProgress = ScanProgress(
+                        BilingualText(
+                            en = "Starting storage scan...",
+                            ar = "بدء فحص وحدة التخزين..."
+                        )
+                    )
                 )
             }
             runCatching {
@@ -178,20 +199,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 refreshCacheAnalysis()
             }.onFailure { throwable ->
+                val detail = throwable.localizedMessage ?: "Unexpected error"
                 _uiState.update {
                     it.copy(
                         isScanningStorage = false,
                         scanProgress = null,
-                        errorMessage = "تعذر إكمال تحليل الملفات: ${throwable.localizedMessage ?: "خطأ غير متوقع"}"
+                        errorMessage = BilingualText(
+                            en = "Storage scan failed: $detail",
+                            ar = "تعذر إكمال تحليل الملفات: $detail"
+                        )
                     )
                 }
             }
         }
     }
 
-    /**
-     * تحديث حساب حجم الكاش للتطبيقات المثبتة والكاش المؤقت.
-     */
     fun refreshCacheAnalysis() {
         if (_uiState.value.isScanningCache) return
         viewModelScope.launch {
@@ -212,10 +234,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { throwable ->
+                val detail = throwable.localizedMessage ?: "Read error"
                 _uiState.update {
                     it.copy(
                         isScanningCache = false,
-                        errorMessage = "تعذر حساب كاش التطبيقات: ${throwable.localizedMessage ?: "خطأ في القراءة"}"
+                        errorMessage = BilingualText(
+                            en = "Could not inspect app caches: $detail",
+                            ar = "تعذر حساب كاش التطبيقات: $detail"
+                        )
                     )
                 }
             }
@@ -248,9 +274,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(selectedFileIds = emptySet()) }
     }
 
-    /**
-     * تحديد النسخ المكررة تلقائياً مع إبقاء النسخة الأصلية الأولى في كل مجموعة بأمان.
-     */
     fun autoSelectDuplicateExtras() {
         val groups = _uiState.value.scanReport?.duplicateGroups.orEmpty()
         val extraIds = groups.flatMap { group -> group.files.drop(1).map { it.id } }.toSet()
@@ -258,17 +281,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 selectedFileIds = it.selectedFileIds + extraIds,
                 userBannerMessage = if (extraIds.isNotEmpty()) {
-                    "تم تحديد ${extraIds.size} نسخة مكررة مع الاحتفاظ بنسخة أصلية واحدة من كل ملف."
+                    BilingualText(
+                        en = "Selected ${extraIds.size} duplicate copies while keeping 1 safe original per group.",
+                        ar = "تم تحديد ${extraIds.size} نسخة مكررة مع الاحتفاظ بنسخة أصلية واحدة من كل ملف."
+                    )
                 } else {
-                    "لا توجد نسخ مكررة لتحديدها."
+                    BilingualText(
+                        en = "No duplicate copies found to select.",
+                        ar = "لا توجد نسخ مكررة لتحديدها."
+                    )
                 }
             )
         }
     }
 
-    /**
-     * فتح نافذة التأكيد الصريح لحذف الملفات المحددة مع عرض الملخص والمساحة المتوقعة والتحذيرات.
-     */
     fun requestDeleteSelectedFiles() {
         val report = _uiState.value.scanReport ?: return
         val selectedIds = _uiState.value.selectedFileIds
@@ -278,12 +304,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val itemsToDelete = selectedIds.mapNotNull { allIndexedFiles[it] }
         if (itemsToDelete.isEmpty()) return
 
-        // فحص أمان: تنبيه المستخدم إذا حدد جميع النسخ في أي مجموعة مكررات دون ترك نسخة واحدة
         val groupsFullyDeleted = report.duplicateGroups.count { group ->
             group.files.all { it.id in selectedIds }
         }
         val warning = if (groupsFullyDeleted > 0) {
-            "تنبيه مهم: لقد حددت جميع النسخ في $groupsFullyDeleted مجموعة من الملفات المكررة؛ سيؤدي ذلك لحذف الملف بالكامل دون إبقاء نسخة احتياطية."
+            BilingualText(
+                en = "Warning: You selected ALL copies in $groupsFullyDeleted duplicate group(s); no backup copy will remain.",
+                ar = "تنبيه مهم: لقد حددت جميع النسخ في $groupsFullyDeleted مجموعة من الملفات المكررة؛ سيؤدي ذلك لحذف الملف بالكامل دون إبقاء نسخة احتياطية."
+            )
         } else {
             null
         }
@@ -292,17 +320,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 pendingDeleteSummary = PendingDeleteSummary(
                     actionType = DeleteActionType.SELECTED_FILES,
-                    titleAr = "تأكيد الحذف الآمن للملفات المحددة",
+                    title = BilingualText(
+                        en = "Confirm Safe File Deletion",
+                        ar = "تأكيد الحذف الآمن للملفات المحددة"
+                    ),
                     itemsToDelete = itemsToDelete,
-                    warningMessageAr = warning
+                    warningMessage = warning
                 )
             )
         }
     }
 
-    /**
-     * فتح نافذة التأكيد لتنظيف الكاش المباشر والملفات المؤقتة القابلة للإزالة.
-     */
     fun requestCleanDirectCacheAndTemp() {
         val tempFiles = _uiState.value.scanReport
             ?.allFilesByCategory
@@ -312,7 +340,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (tempFiles.isEmpty() && ownCache <= 0L) {
             _uiState.update {
-                it.copy(userBannerMessage = "الكاش المباشر والملفات المؤقتة نظيفة بالفعل.")
+                it.copy(
+                    userBannerMessage = BilingualText(
+                        en = "Direct cache and shared temporary files are already clean.",
+                        ar = "الكاش المباشر والملفات المؤقتة نظيفة بالفعل."
+                    )
+                )
             }
             return
         }
@@ -321,7 +354,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 pendingDeleteSummary = PendingDeleteSummary(
                     actionType = DeleteActionType.DIRECT_CACHE_AND_TEMP,
-                    titleAr = "تأكيد تنظيف الكاش المباشر والملفات المؤقتة",
+                    title = BilingualText(
+                        en = "Confirm Direct Cache & Temp Cleanup",
+                        ar = "تأكيد تنظيف الكاش المباشر والملفات المؤقتة"
+                    ),
                     itemsToDelete = tempFiles,
                     extraCacheBytes = ownCache
                 )
@@ -333,9 +369,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(pendingDeleteSummary = null) }
     }
 
-    /**
-     * تنفيذ الحذف الفعلي فقط بعد ضغط المستخدم على زر التأكيد الصريح داخل نافذة المراجعة.
-     */
     fun confirmPendingDeletion() {
         val pending = _uiState.value.pendingDeleteSummary ?: return
         if (_uiState.value.isDeleting) return
@@ -350,8 +383,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     cacheRepo.cleanDirectCacheAndTempFiles(pending.itemsToDelete)
             }
 
-            val summaryMsg = buildString {
-                append("تم تنظيف ${result.deletedCount} عنصر واستعادة ${FileFormatUtils.formatSizeAr(result.freedBytes)}.")
+            val freedEn = FileFormatUtils.formatSize(result.freedBytes, AppLanguage.EN)
+            val freedAr = FileFormatUtils.formatSize(result.freedBytes, AppLanguage.AR)
+
+            val enMsg = buildString {
+                append("Cleaned ${result.deletedCount} item(s) and reclaimed $freedEn.")
+                if (result.failedCount > 0) {
+                    append(" (${result.failedCount} item(s) skipped due to OS restrictions).")
+                }
+            }
+            val arMsg = buildString {
+                append("تم تنظيف ${result.deletedCount} عنصر واستعادة $freedAr.")
                 if (result.failedCount > 0) {
                     append(" (تعذر حذف ${result.failedCount} عنصر بسبب قيود النظام).")
                 }
@@ -361,7 +403,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     isDeleting = false,
                     selectedFileIds = emptySet(),
-                    userBannerMessage = summaryMsg
+                    userBannerMessage = BilingualText(en = enMsg, ar = arMsg)
                 )
             }
             startStorageAnalysis()
@@ -376,5 +418,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(userBannerMessage = null, errorMessage = null, permissionDeniedNotice = null)
         }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "nabdh_cleaner_prefs"
+        private const val KEY_LANGUAGE = "app_language"
     }
 }

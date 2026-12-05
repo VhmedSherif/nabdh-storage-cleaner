@@ -2,6 +2,7 @@ package com.nabdh.storagecleaner
 
 import com.nabdh.storagecleaner.model.AnalyzedFileItem
 import com.nabdh.storagecleaner.model.FileCategory
+import com.nabdh.storagecleaner.ui.i18n.AppLanguage
 import com.nabdh.storagecleaner.util.FileFormatUtils
 import com.nabdh.storagecleaner.util.HashUtils
 import kotlinx.coroutines.test.runTest
@@ -26,6 +27,15 @@ class StorageAndHashUnitTest {
         assertEquals(FileCategory.TEMP, FileFormatUtils.classifyFile("crash.log"))
         assertEquals(FileCategory.TEMP, FileFormatUtils.classifyFile(".thumbdata4-123"))
         assertEquals(FileCategory.OTHER, FileFormatUtils.classifyFile("backup.zip"))
+    }
+
+    @Test
+    fun bilingualFormatting_switchesBetweenEnglishLtrAndArabicRtlCleanly() {
+        val sampleBytes = 5L * 1024L * 1024L // 5 MB
+        assertEquals("5.0 MB", FileFormatUtils.formatSize(sampleBytes, AppLanguage.EN))
+        assertEquals("5.0 م.ب", FileFormatUtils.formatSize(sampleBytes, AppLanguage.AR))
+        assertEquals(AppLanguage.AR, AppLanguage.EN.toggled())
+        assertEquals(AppLanguage.EN, AppLanguage.AR.toggled())
     }
 
     @Test
