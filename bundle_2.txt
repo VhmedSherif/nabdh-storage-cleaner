@@ -1,0 +1,973 @@
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/data/StorageAnalyzerRepository.kt>>>
+package com.nabdh.storagecleaner.data
+
+import android.app.usage.StorageStatsManager
+import android.content.ContentUris
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.os.StatFs
+import android.os.storage.StorageManager
+import android.provider.MediaStore
+import androidx.documentfile.provider.DocumentFile
+import com.nabdh.storagecleaner.model.AnalyzedFileItem
+import com.nabdh.storagecleaner.model.CategorySummary
+import com.nabdh.storagecleaner.model.DeleteResult
+import com.nabdh.storagecleaner.model.FileCategory
+import com.nabdh.storagecleaner.model.ScanProgress
+import com.nabdh.storagecleaner.model.ScanSourceMode
+import com.nabdh.storagecleaner.model.StorageOverview
+import com.nabdh.storagecleaner.model.StorageScanReport
+import com.nabdh.storagecleaner.util.FileFormatUtils
+import com.nabdh.storagecleaner.util.HashUtils
+import com.nabdh.storagecleaner.util.PermissionHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.nio.file.Files
+
+/**
+ * مستودع تحليل المساحة وتصنيف الملفات واكتشاف الملفات الكبيرة والمكررة والحذف الآمن.
+ */
+class StorageAnalyzerRepository(private val context: Context) {
+
+    /**
+     * قراءة إجمالي مساحة التخزين والمساحة المستخدمة والمتاحة بدقة عبر StorageStatsManager مع بديل StatFs.
+     */
+    fun readStorageOverview(): StorageOverview {
+        return runCatching {
+            val storageStatsManager =
+                context.getSystemService(Context.STORAGE_STATS_SERVICE) as StorageStatsManager
+            val total = storageStatsManager.getTotalBytes(StorageManager.UUID_DEFAULT)
+            val free = storageStatsManager.getFreeBytes(StorageManager.UUID_DEFAULT)
+            StorageOverview(
+                totalBytes = total,
+                usedBytes = (total - free).coerceAtLeast(0L),
+                availableBytes = free.coerceAtLeast(0L)
+            )
+        }.getOrElse {
+            val statFs = StatFs(Environment.getDataDirectory().absolutePath)
+            val total = statFs.totalBytes
+            val avail = statFs.availableBytes
+            StorageOverview(
+                totalBytes = total,
+                usedBytes = (total - avail).coerceAtLeast(0L),
+                availableBytes = avail.coerceAtLeast(0L)
+            )
+        }
+    }
+
+    /**
+     * تنفيذ فحص كامل حسب الصلاحية المتاحة (كل الملفات، مجلد SAF، أو الوسائط فقط).
+     */
+    suspend fun analyzeStorage(
+        safTreeUri: Uri?,
+        largeFileMinBytes: Long = 10L * 1024L * 1024L, // 10 MB افتراضياً
+        onProgress: suspend (ScanProgress) -> Unit
+    ): StorageScanReport = withContext(Dispatchers.IO) {
+        val overview = readStorageOverview()
+
+        val (scanMode, folderLabel, collectedFiles) = when {
+            PermissionHelper.hasFullStorageAccess(context) -> {
+                val rootDir = Environment.getExternalStorageDirectory()
+                val items = scanFileSystemRoot(rootDir, onProgress)
+                Triple(ScanSourceMode.FULL_STORAGE, rootDir.absolutePath, items)
+            }
+            safTreeUri != null -> {
+                val treeDoc = DocumentFile.fromTreeUri(context, safTreeUri)
+                val label = treeDoc?.name ?: safTreeUri.lastPathSegment ?: "مجلد مختار"
+                val items = if (treeDoc != null) scanSafTree(treeDoc, label, onProgress) else emptyList()
+                Triple(ScanSourceMode.SAF_FOLDER, label, items)
+            }
+            PermissionHelper.hasPartialMediaAccess(context) -> {
+                val items = scanMediaStoreFallback(onProgress)
+                Triple(ScanSourceMode.MEDIA_ONLY, "مكتبة الوسائط المشتركة", items)
+            }
+            else -> {
+                Triple(ScanSourceMode.NONE, "غير متاح قبل منح الصلاحية", emptyList())
+            }
+        }
+
+        currentCoroutineContext().ensureActive()
+        onProgress(
+            ScanProgress(
+                stageAr = "جارٍ مطابقة بصمات SHA-256 لاكتشاف الملفات المكررة...",
+                scannedCount = collectedFiles.size
+            )
+        )
+
+        val duplicateGroups = HashUtils.findDuplicateGroups(
+            items = collectedFiles,
+            minFileSizeBytes = 1024L, // تجاهل الملفات الأصغر من 1 كيلوبايت في المكررات
+            streamOpener = { item ->
+                item.contentUri?.let { uri -> context.contentResolver.openInputStream(uri) }
+            },
+            onProgress = { count, fileName ->
+                if (count % 15 == 0) {
+                    onProgress(
+                        ScanProgress(
+                            stageAr = "فحص التجزئة (SHA-256) للملفات المتشابهة بالحجم...",
+                            scannedCount = count,
+                            currentItem = fileName
+                        )
+                    )
+                }
+            }
+        )
+
+        val totalScannedBytes = collectedFiles.sumOf { it.sizeBytes }
+        val groupedByCategory = collectedFiles.groupBy { it.category }
+            .mapValues { (_, list) -> list.sortedByDescending { it.sizeBytes } }
+
+        val categories = FileCategory.entries.map { category ->
+            val list = groupedByCategory[category].orEmpty()
+            val catBytes = list.sumOf { it.sizeBytes }
+            val share = if (totalScannedBytes > 0L) {
+                (catBytes.toDouble() / totalScannedBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            CategorySummary(
+                category = category,
+                fileCount = list.size,
+                totalBytes = catBytes,
+                shareOfScanned = share
+            )
+        }.sortedByDescending { it.totalBytes }
+
+        val largeFiles = collectedFiles
+            .filter { it.sizeBytes >= largeFileMinBytes }
+            .sortedByDescending { it.sizeBytes }
+            .take(250)
+
+        StorageScanReport(
+            overview = overview,
+            scanMode = scanMode,
+            scannedFolderLabel = folderLabel,
+            totalScannedFiles = collectedFiles.size,
+            totalScannedBytes = totalScannedBytes,
+            categories = categories,
+            allFilesByCategory = groupedByCategory,
+            largeFiles = largeFiles,
+            duplicateGroups = duplicateGroups
+        )
+    }
+
+    /**
+     * مسح شجرة وحدة التخزين المشتركة مع تخطي مجلدات النظام المحمية (/Android/data و /Android/obb) والروابط الرمزية.
+     */
+    private suspend fun scanFileSystemRoot(
+        rootDir: File,
+        onProgress: suspend (ScanProgress) -> Unit
+    ): List<AnalyzedFileItem> {
+        val results = ArrayList<AnalyzedFileItem>(2048)
+        val stack = ArrayDeque<File>()
+        stack.addLast(rootDir)
+        val rootPathPrefix = rootDir.absolutePath.trimEnd('/')
+
+        while (stack.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            val current = stack.removeLast()
+
+            val isSymlink = runCatching { Files.isSymbolicLink(current.toPath()) }.getOrDefault(false)
+            if (isSymlink) continue
+
+            if (current.isDirectory) {
+                val relPath = current.absolutePath.removePrefix(rootPathPrefix)
+                if (
+                    relPath.equals("/Android/data", ignoreCase = true) ||
+                    relPath.equals("/Android/obb", ignoreCase = true)
+                ) {
+                    continue
+                }
+                val children = runCatching { current.listFiles() }.getOrNull() ?: continue
+                for (child in children) {
+                    stack.addLast(child)
+                }
+            } else if (current.isFile) {
+                val length = current.length()
+                val relPath = current.absolutePath.removePrefix(rootPathPrefix).ifEmpty { "/${current.name}" }
+                val category = FileFormatUtils.classifyFile(current.name, relPath)
+                results.add(
+                    AnalyzedFileItem(
+                        id = "file:${current.absolutePath}",
+                        name = current.name,
+                        displayPath = relPath,
+                        sizeBytes = length,
+                        lastModifiedMillis = current.lastModified(),
+                        category = category,
+                        absolutePath = current.absolutePath
+                    )
+                )
+                if (results.size % 120 == 0) {
+                    onProgress(
+                        ScanProgress(
+                            stageAr = "جارٍ مسح الملفات وتصنيفها...",
+                            scannedCount = results.size,
+                            currentItem = relPath
+                        )
+                    )
+                }
+            }
+        }
+        return results
+    }
+
+    /**
+     * مسح شجرة مجلد مختار عبر Storage Access Framework (عند رفض صلاحية كل الملفات).
+     */
+    private suspend fun scanSafTree(
+        rootDoc: DocumentFile,
+        rootLabel: String,
+        onProgress: suspend (ScanProgress) -> Unit
+    ): List<AnalyzedFileItem> {
+        val results = mutableListOf<AnalyzedFileItem>()
+        val stack = ArrayDeque<Pair<DocumentFile, String>>()
+        stack.addLast(rootDoc to "/$rootLabel")
+
+        while (stack.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            val (doc, currentPath) = stack.removeLast()
+            if (doc.isDirectory) {
+                val children = runCatching { doc.listFiles() }.getOrDefault(emptyArray())
+                for (child in children) {
+                    val childName = child.name ?: "عنصر"
+                    stack.addLast(child to "$currentPath/$childName")
+                }
+            } else if (doc.isFile) {
+                val name = doc.name ?: "ملف_بدون_اسم"
+                val size = doc.length()
+                val category = FileFormatUtils.classifyFile(name, currentPath)
+                results.add(
+                    AnalyzedFileItem(
+                        id = "saf:${doc.uri}",
+                        name = name,
+                        displayPath = currentPath,
+                        sizeBytes = size,
+                        lastModifiedMillis = doc.lastModified(),
+                        category = category,
+                        contentUri = doc.uri,
+                        isSafDocument = true
+                    )
+                )
+                if (results.size % 40 == 0) {
+                    onProgress(
+                        ScanProgress(
+                            stageAr = "جارٍ تحليل المجلد المختار عبر SAF...",
+                            scannedCount = results.size,
+                            currentItem = currentPath
+                        )
+                    )
+                }
+            }
+        }
+        return results
+    }
+
+    /**
+     * مسح الوسائط عبر MediaStore عند منح صلاحيات الوسائط الجزئية فقط في أندرويد 13+.
+     */
+    private suspend fun scanMediaStoreFallback(
+        onProgress: suspend (ScanProgress) -> Unit
+    ): List<AnalyzedFileItem> {
+        val results = mutableListOf<AnalyzedFileItem>()
+        val queries = listOf(
+            Triple(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, FileCategory.IMAGES, "الصور"),
+            Triple(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, FileCategory.VIDEOS, "الفيديوهات"),
+            Triple(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, FileCategory.AUDIO, "الصوتيات")
+        )
+
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.DATE_MODIFIED,
+            MediaStore.MediaColumns.RELATIVE_PATH
+        )
+
+        for ((collectionUri, defaultCategory, label) in queries) {
+            currentCoroutineContext().ensureActive()
+            onProgress(ScanProgress(stageAr = "جارٍ فحص $label...", scannedCount = results.size))
+            runCatching {
+                context.contentResolver.query(
+                    collectionUri,
+                    projection,
+                    null,
+                    null,
+                    "${MediaStore.MediaColumns.SIZE} DESC"
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                    val dateCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+                    val relCol = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+
+                    while (cursor.moveToNext()) {
+                        currentCoroutineContext().ensureActive()
+                        val id = cursor.getLong(idCol)
+                        val name = cursor.getString(nameCol) ?: "media_$id"
+                        val size = cursor.getLong(sizeCol).coerceAtLeast(0L)
+                        val modifiedSec = cursor.getLong(dateCol)
+                        val relPath = if (relCol >= 0) cursor.getString(relCol).orEmpty() else ""
+                        val itemUri = ContentUris.withAppendedId(collectionUri, id)
+
+                        results.add(
+                            AnalyzedFileItem(
+                                id = "media:$itemUri",
+                                name = name,
+                                displayPath = "/$relPath$name",
+                                sizeBytes = size,
+                                lastModifiedMillis = modifiedSec * 1000L,
+                                category = defaultCategory,
+                                contentUri = itemUri,
+                                isSafDocument = false
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        return results
+    }
+
+    /**
+     * حذف قائمة ملفات بعد التأكيد الصريح من المستخدم وإرجاع ملخص المساحة المستعادة فعلياً.
+     */
+    suspend fun deleteFilesSafely(items: List<AnalyzedFileItem>): DeleteResult = withContext(Dispatchers.IO) {
+        var deletedCount = 0
+        var freedBytes = 0L
+        var failedCount = 0
+
+        for (item in items) {
+            currentCoroutineContext().ensureActive()
+            val deleted = runCatching {
+                when {
+                    item.absolutePath != null -> {
+                        val file = File(item.absolutePath)
+                        if (!file.exists()) false else file.delete()
+                    }
+                    item.isSafDocument && item.contentUri != null -> {
+                        DocumentFile.fromSingleUri(context, item.contentUri)?.delete() == true
+                    }
+                    item.contentUri != null -> {
+                        context.contentResolver.delete(item.contentUri, null, null) > 0
+                    }
+                    else -> false
+                }
+            }.getOrDefault(false)
+
+            if (deleted) {
+                deletedCount++
+                freedBytes += item.sizeBytes
+            } else {
+                failedCount++
+            }
+        }
+
+        DeleteResult(
+            deletedCount = deletedCount,
+            freedBytes = freedBytes,
+            failedCount = failedCount
+        )
+    }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/ui/components/SafeDeleteDialog.kt>>>
+package com.nabdh.storagecleaner.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.nabdh.storagecleaner.model.PendingDeleteSummary
+import com.nabdh.storagecleaner.util.FileFormatUtils
+
+/**
+ * نافذة التأكيد الصريح للحذف الآمن:
+ * تعرض عدد العناصر، المساحة المتوقعة المستعادة، توزيع الفئات، ومعاينة الملفات قبل تنفيذ أي حذف نهائي.
+ */
+@Composable
+fun SafeDeleteConfirmationDialog(
+    summary: PendingDeleteSummary,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val categoryBreakdown = summary.itemsToDelete
+        .groupBy { it.category }
+        .mapValues { (_, list) -> list.size to list.sumOf { it.sizeBytes } }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.DeleteForever,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error
+            )
+        },
+        title = {
+            Text(
+                text = summary.titleAr,
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("إجمالي العناصر المحددة:", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "${summary.totalCount} عنصر",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text("المساحة المتوقعة المستعادة:", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            FileFormatUtils.formatSizeAr(summary.expectedReclaimedBytes),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                if (summary.warningMessageAr != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.errorContainer)
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = summary.warningMessageAr,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+
+                if (summary.extraCacheBytes > 0L) {
+                    Text(
+                        text = "• كاش التطبيق الداخلي والخارجي: ${FileFormatUtils.formatSizeAr(summary.extraCacheBytes)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                if (categoryBreakdown.isNotEmpty()) {
+                    Text(
+                        text = "التفصيل حسب الفئة:",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    categoryBreakdown.forEach { (cat, pair) ->
+                        Text(
+                            text = "• ${cat.titleAr}: ${pair.first} ملف (${FileFormatUtils.formatSizeAr(pair.second)})",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+
+                if (summary.itemsToDelete.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text(
+                        text = "معاينة الملفات التي ستُحذف نهائياً:",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 160.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(summary.itemsToDelete.take(30), key = { it.id }) { file ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = file.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = FileFormatUtils.formatSizeAr(file.sizeBytes),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (summary.itemsToDelete.size > 30) {
+                            item {
+                                Text(
+                                    text = "+ ${summary.itemsToDelete.size - 30} ملفات إضافية...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "ملاحظة أمان: الحذف نهائي ولا يمكن استرجاع الملفات بعد التأكيد.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+            ) {
+                Text("تأكيد الحذف النهائي")
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text("إلغاء")
+            }
+        }
+    )
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/util/HashUtils.kt>>>
+package com.nabdh.storagecleaner.util
+
+import com.nabdh.storagecleaner.model.AnalyzedFileItem
+import com.nabdh.storagecleaner.model.DuplicateGroup
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import java.io.File
+import java.io.InputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+
+/**
+ * محرك التجزئة (SHA-256) لاكتشاف الملفات المكررة بدقة عالية وأداء سريع.
+ * يعتمد خوارزمية من ثلاث مراحل لتفادي قراءة الملفات الضخمة غير المتطابقة:
+ * 1) التجميع حسب الحجم المطابق بالبايت.
+ * 2) البصمة الجزئية السريعة (أول 4 كيلوبايت + آخر 4 كيلوبايت) للملفات المحلية الكبيرة.
+ * 3) التجزئة الكاملة SHA-256 للتأكد التام من تطابق المحتوى قبل اقتراح الحذف.
+ */
+object HashUtils {
+
+    private const val BUFFER_SIZE = 64 * 1024 // 64 KB
+    private const val PARTIAL_EDGE_BYTES = 4 * 1024 // 4 KB
+
+    /**
+     * حساب بصمة SHA-256 كاملة لأي مجرى بيانات مع دعم الإلغاء الفوري في Coroutines.
+     */
+    suspend fun sha256Stream(inputStreamProvider: () -> InputStream?): String? {
+        val stream = inputStreamProvider() ?: return null
+        return stream.use { input ->
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(BUFFER_SIZE)
+            var read = input.read(buffer)
+            while (read != -1) {
+                currentCoroutineContext().ensureActive()
+                if (read > 0) {
+                    digest.update(buffer, 0, read)
+                }
+                read = input.read(buffer)
+            }
+            digest.digest().toHex()
+        }
+    }
+
+    /**
+     * حساب بصمة SHA-256 كاملة لملف محلي.
+     */
+    suspend fun sha256File(file: File): String? {
+        if (!file.exists() || !file.isFile || !file.canRead()) return null
+        return runCatching {
+            sha256Stream { file.inputStream().buffered(BUFFER_SIZE) }
+        }.getOrNull()
+    }
+
+    /**
+     * بصمة جزئية فائقة السرعة (أول 4 KB + آخر 4 KB + الحجم) لتصفية الملفات الكبيرة غير المتطابقة.
+     */
+    suspend fun quickPartialSignature(file: File): String? {
+        currentCoroutineContext().ensureActive()
+        if (!file.exists() || !file.isFile || !file.canRead()) return null
+        val length = file.length()
+        if (length <= PARTIAL_EDGE_BYTES * 2L) {
+            return sha256File(file)
+        }
+        return runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+            RandomAccessFile(file, "r").use { raf ->
+                val head = ByteArray(PARTIAL_EDGE_BYTES)
+                val headRead = raf.read(head)
+                if (headRead > 0) digest.update(head, 0, headRead)
+
+                raf.seek(length - PARTIAL_EDGE_BYTES)
+                val tail = ByteArray(PARTIAL_EDGE_BYTES)
+                val tailRead = raf.read(tail)
+                if (tailRead > 0) digest.update(tail, 0, tailRead)
+            }
+            "${length}_${digest.digest().toHex()}"
+        }.getOrNull()
+    }
+
+    /**
+     * اكتشاف مجموعات الملفات المكررة من قائمة عناصر الملفات عبر مزود مجرى قراءة مرن (يدعم File و SAF).
+     */
+    suspend fun findDuplicateGroups(
+        items: List<AnalyzedFileItem>,
+        minFileSizeBytes: Long = 1024L,
+        streamOpener: (AnalyzedFileItem) -> InputStream?,
+        onProgress: (suspend (Int, String) -> Unit)? = null
+    ): List<DuplicateGroup> {
+        // المرحلة 1: استبعاد الملفات الصغيرة جداً وتجميع الملفات المتساوية تماماً في الحجم
+        val sameSizeBuckets = items
+            .filter { it.sizeBytes >= minFileSizeBytes }
+            .groupBy { it.sizeBytes }
+            .values
+            .filter { it.size > 1 }
+
+        if (sameSizeBuckets.isEmpty()) return emptyList()
+
+        val confirmedGroups = mutableListOf<DuplicateGroup>()
+        var processedCandidates = 0
+
+        for (bucket in sameSizeBuckets) {
+            currentCoroutineContext().ensureActive()
+
+            // المرحلة 2: فحص البصمة الجزئية للملفات المحلية الأكبر من 16 كيلوبايت
+            val preFilteredSubBuckets: Collection<List<AnalyzedFileItem>> =
+                if (bucket.first().sizeBytes > PARTIAL_EDGE_BYTES * 4L && bucket.all { it.absolutePath != null }) {
+                    bucket.groupBy { item ->
+                        quickPartialSignature(File(item.absolutePath!!)) ?: "unreadable_${item.id}"
+                    }.values.filter { it.size > 1 }
+                } else {
+                    listOf(bucket)
+                }
+
+            // المرحلة 3: التجزئة الكاملة SHA-256 للتثبت القطعي من التطابق
+            for (subBucket in preFilteredSubBuckets) {
+                val hashBuckets = LinkedHashMap<String, MutableList<AnalyzedFileItem>>()
+                for (item in subBucket) {
+                    currentCoroutineContext().ensureActive()
+                    processedCandidates++
+                    onProgress?.invoke(processedCandidates, item.name)
+
+                    val fullHash = runCatching {
+                        if (item.absolutePath != null) {
+                            sha256File(File(item.absolutePath))
+                        } else {
+                            sha256Stream { streamOpener(item) }
+                        }
+                    }.getOrNull()
+
+                    if (!fullHash.isNullOrBlank()) {
+                        hashBuckets.getOrPut(fullHash) { mutableListOf() }.add(item)
+                    }
+                }
+
+                for ((hash, matchedFiles) in hashBuckets) {
+                    if (matchedFiles.size > 1) {
+                        // ترتيب النسخ بحيث تكون النسخة الأقدم أو الأقصر مساراً في المقدمة كنسخة أصلية مقترحة للإبقاء
+                        val sortedCopies = matchedFiles.sortedWith(
+                            compareBy<AnalyzedFileItem> {
+                                if (it.lastModifiedMillis > 0L) it.lastModifiedMillis else Long.MAX_VALUE
+                            }.thenBy { it.displayPath.length }
+                        )
+                        confirmedGroups.add(
+                            DuplicateGroup(
+                                sha256Hash = hash,
+                                sizePerFileBytes = sortedCopies.first().sizeBytes,
+                                files = sortedCopies
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        return confirmedGroups.sortedByDescending { it.reclaimableBytes }
+    }
+
+    private fun ByteArray.toHex(): String {
+        val hexChars = "0123456789abcdef"
+        val result = CharArray(size * 2)
+        for (i in indices) {
+            val v = this[i].toInt() and 0xFF
+            result[i * 2] = hexChars[v ushr 4]
+            result[i * 2 + 1] = hexChars[v and 0x0F]
+        }
+        return String(result)
+    }
+}
+<<<END_FILE>>>
+<<<FILE: app/build.gradle.kts>>>
+import java.util.Properties
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.compose)
+}
+
+// قراءة إعدادات التوقيع من ملف keystore.properties المحلي (غير المرفوع على Git) أو من متغيرات البيئة (GitHub Secrets)
+val keystorePropsFile = rootProject.file("keystore.properties")
+val keystoreProps = Properties().apply {
+    if (keystorePropsFile.exists()) {
+        keystorePropsFile.inputStream().use { load(it) }
+    }
+}
+
+fun signingValue(propKey: String, envKey: String): String? {
+    return keystoreProps.getProperty(propKey)?.takeIf { it.isNotBlank() }
+        ?: System.getenv(envKey)?.takeIf { it.isNotBlank() }
+}
+
+val releaseStoreFilePath = signingValue("storeFile", "KEYSTORE_PATH")
+val releaseStorePassword = signingValue("storePassword", "KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingValue("keyAlias", "KEY_ALIAS")
+val releaseKeyPassword = signingValue("keyPassword", "KEY_PASSWORD")
+val hasReleaseSigning = !releaseStoreFilePath.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank() &&
+    rootProject.file(releaseStoreFilePath).exists()
+
+android {
+    namespace = "com.nabdh.storagecleaner"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.nabdh.storagecleaner"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0.0"
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        vectorDrawables {
+            useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = rootProject.file(releaseStoreFilePath!!)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
+
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+    implementation(libs.androidx.activity.compose)
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.ui)
+    implementation(libs.androidx.ui.graphics)
+    implementation(libs.androidx.ui.tooling.preview)
+    implementation(libs.androidx.material3)
+    implementation(libs.androidx.material.icons.extended)
+    implementation(libs.androidx.documentfile)
+    implementation(libs.kotlinx.coroutines.android)
+
+    testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
+    debugImplementation(libs.androidx.ui.tooling)
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/ui/theme/Type.kt>>>
+package com.nabdh.storagecleaner.ui.theme
+
+import androidx.compose.material3.Typography
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+
+val AppTypography = Typography(
+    headlineMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 24.sp,
+        lineHeight = 32.sp
+    ),
+    titleLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 20.sp,
+        lineHeight = 28.sp
+    ),
+    titleMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 16.sp,
+        lineHeight = 24.sp
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 15.sp,
+        lineHeight = 23.sp
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 13.sp,
+        lineHeight = 20.sp
+    ),
+    labelLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 13.sp,
+        lineHeight = 18.sp
+    )
+)
+<<<END_FILE>>>
+<<<FILE: app/src/main/res/drawable/ic_launcher_foreground.xml>>>
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,24A30,30 0 1,0 84,54L74,54A20,20 0 1,1 54,34Z" />
+    <path
+        android:fillColor="#A7F3D0"
+        android:pathData="M58,24L84,24L84,50L74,50L74,34L58,34Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M44,54L51,61L66,46L61,41L51,51L49,49Z" />
+</vector>
+<<<END_FILE>>>
+<<<FILE: .gitignore>>>
+# ملفات البناء الخاصة بـ Gradle و Android Studio
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# مفاتيح التوقيع السرية (لا ترفع مفاتيح التوقيع الخاصة بك أبداً إلى GitHub)
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+<<<END_FILE>>>
+<<<FILE: app/src/main/res/values/strings.xml>>>
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">نبض التخزين</string>
+</resources>
+<<<END_FILE>>>
