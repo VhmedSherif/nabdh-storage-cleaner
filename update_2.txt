@@ -1,0 +1,875 @@
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/ui/viewmodel/MainViewModel.kt>>>
+package com.nabdh.storagecleaner.ui.viewmodel
+
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.nabdh.storagecleaner.data.CacheCleanerRepository
+import com.nabdh.storagecleaner.data.StorageAnalyzerRepository
+import com.nabdh.storagecleaner.model.AppPermissionsStatus
+import com.nabdh.storagecleaner.model.CacheAnalysisReport
+import com.nabdh.storagecleaner.model.DeleteActionType
+import com.nabdh.storagecleaner.model.FileCategory
+import com.nabdh.storagecleaner.model.PendingDeleteSummary
+import com.nabdh.storagecleaner.model.ScanProgress
+import com.nabdh.storagecleaner.model.StorageOverview
+import com.nabdh.storagecleaner.model.StorageScanReport
+import com.nabdh.storagecleaner.ui.i18n.AppLanguage
+import com.nabdh.storagecleaner.ui.i18n.BilingualText
+import com.nabdh.storagecleaner.util.FileFormatUtils
+import com.nabdh.storagecleaner.util.PermissionHelper
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class MainUiState(
+    val language: AppLanguage = AppLanguage.EN,
+    val permissions: AppPermissionsStatus = AppPermissionsStatus(),
+    val safTreeUri: Uri? = null,
+    val storageOverview: StorageOverview = StorageOverview(),
+    val scanReport: StorageScanReport? = null,
+    val cacheReport: CacheAnalysisReport? = null,
+    val isScanningStorage: Boolean = false,
+    val isScanningCache: Boolean = false,
+    val isDeleting: Boolean = false,
+    val scanProgress: ScanProgress? = null,
+    val selectedFileIds: Set<String> = emptySet(),
+    val largeFileThresholdMb: Int = 10,
+    val selectedCategoryFilter: FileCategory? = null,
+    val hideSystemAppsInCache: Boolean = false,
+    val pendingDeleteSummary: PendingDeleteSummary? = null,
+    val userBannerMessage: BilingualText? = null,
+    val errorMessage: BilingualText? = null,
+    val permissionDeniedNotice: BilingualText? = null
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val storageRepo = StorageAnalyzerRepository(application.applicationContext)
+    private val cacheRepo = CacheCleanerRepository(application.applicationContext)
+
+    private val initialLang = AppLanguage.fromCodeOrSystem(prefs.getString(KEY_LANGUAGE, null))
+
+    private val _uiState = MutableStateFlow(MainUiState(language = initialLang))
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    private var scanJob: Job? = null
+
+    init {
+        refreshPermissionsAndData()
+    }
+
+    /**
+     * Toggle instantly between English (LTR) and Arabic (RTL) and persist choice.
+     */
+    fun toggleLanguage() {
+        val next = _uiState.value.language.toggled()
+        prefs.edit().putString(KEY_LANGUAGE, next.code).apply()
+        _uiState.update { it.copy(language = next) }
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        prefs.edit().putString(KEY_LANGUAGE, language.code).apply()
+        _uiState.update { it.copy(language = language) }
+    }
+
+    fun refreshPermissionsAndData() {
+        val ctx = getApplication<Application>().applicationContext
+        val currentSafUri = _uiState.value.safTreeUri
+        val safLabel = currentSafUri?.let { DocumentFile.fromTreeUri(ctx, it)?.name ?: it.lastPathSegment }
+
+        val permStatus = AppPermissionsStatus(
+            hasFullFileAccess = PermissionHelper.hasFullStorageAccess(ctx),
+            hasMediaAccess = PermissionHelper.hasPartialMediaAccess(ctx),
+            hasSafTreeAccess = currentSafUri != null,
+            safTreeLabel = safLabel,
+            hasUsageStatsAccess = PermissionHelper.hasUsageStatsPermission(ctx)
+        )
+
+        val overview = storageRepo.readStorageOverview()
+        _uiState.update {
+            it.copy(
+                permissions = permStatus,
+                storageOverview = overview,
+                permissionDeniedNotice = if (permStatus.hasFullFileAccess || permStatus.hasSafTreeAccess || permStatus.hasMediaAccess) {
+                    null
+                } else {
+                    it.permissionDeniedNotice
+                }
+            )
+        }
+
+        val canScanFiles = permStatus.hasFullFileAccess || permStatus.hasSafTreeAccess || permStatus.hasMediaAccess
+        if (canScanFiles && _uiState.value.scanReport == null && !_uiState.value.isScanningStorage) {
+            startStorageAnalysis()
+        } else {
+            refreshCacheAnalysis()
+        }
+    }
+
+    fun onSafFolderSelected(uri: Uri?) {
+        if (uri == null) {
+            _uiState.update {
+                it.copy(
+                    permissionDeniedNotice = BilingualText(
+                        en = "No folder selected. You can pick a folder anytime or enable All-Files Access.",
+                        ar = "لم يتم اختيار مجلد؛ يمكنك المحاولة مجدداً أو منح صلاحية إدارة الملفات في أي وقت."
+                    )
+                )
+            }
+            return
+        }
+        val ctx = getApplication<Application>().applicationContext
+        runCatching {
+            val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            ctx.contentResolver.takePersistableUriPermission(uri, takeFlags)
+        }
+        val label = DocumentFile.fromTreeUri(ctx, uri)?.name ?: uri.lastPathSegment ?: "SAF"
+        _uiState.update {
+            it.copy(
+                safTreeUri = uri,
+                permissions = it.permissions.copy(hasSafTreeAccess = true, safTreeLabel = label),
+                permissionDeniedNotice = null,
+                userBannerMessage = BilingualText(
+                    en = "Linked folder '$label' successfully via SAF.",
+                    ar = "تم ربط المجلد «$label» بنجاح عبر إطار الوصول الآمن (SAF)."
+                )
+            )
+        }
+        startStorageAnalysis()
+    }
+
+    fun onRuntimePermissionResult(grantedMap: Map<String, Boolean>) {
+        val anyGranted = grantedMap.values.any { it }
+        if (anyGranted) {
+            _uiState.update { it.copy(permissionDeniedNotice = null) }
+            refreshPermissionsAndData()
+        } else {
+            _uiState.update {
+                it.copy(
+                    permissionDeniedNotice = BilingualText(
+                        en = "Media permission was declined. You can still pick a specific folder via SAF or clean cache safely.",
+                        ar = "تم رفض صلاحية الوصول للوسائط. يظل بإمكانك اختيار مجلد محدد عبر زر «اختيار مجلد (SAF)» أو تنظيف الكاش المؤقت دون منح وصول شامل."
+                    )
+                )
+            }
+        }
+    }
+
+    fun startStorageAnalysis() {
+        if (_uiState.value.isScanningStorage) return
+        scanJob?.cancel()
+        scanJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isScanningStorage = true,
+                    errorMessage = null,
+                    selectedFileIds = emptySet(),
+                    scanProgress = ScanProgress(
+                        BilingualText(
+                            en = "Starting storage scan...",
+                            ar = "بدء فحص وحدة التخزين..."
+                        )
+                    )
+                )
+            }
+            runCatching {
+                storageRepo.analyzeStorage(
+                    safTreeUri = _uiState.value.safTreeUri,
+                    largeFileMinBytes = 10L * 1024L * 1024L,
+                    onProgress = { progress ->
+                        _uiState.update { state -> state.copy(scanProgress = progress) }
+                    }
+                )
+            }.onSuccess { report ->
+                _uiState.update {
+                    it.copy(
+                        isScanningStorage = false,
+                        scanProgress = null,
+                        storageOverview = report.overview,
+                        scanReport = report
+                    )
+                }
+                refreshCacheAnalysis()
+            }.onFailure { throwable ->
+                val detail = throwable.localizedMessage ?: "Unexpected error"
+                _uiState.update {
+                    it.copy(
+                        isScanningStorage = false,
+                        scanProgress = null,
+                        errorMessage = BilingualText(
+                            en = "Storage scan failed: $detail",
+                            ar = "تعذر إكمال تحليل الملفات: $detail"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshCacheAnalysis() {
+        if (_uiState.value.isScanningCache) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isScanningCache = true) }
+            val tempBytes = _uiState.value.scanReport
+                ?.allFilesByCategory
+                ?.get(FileCategory.TEMP)
+                ?.sumOf { it.sizeBytes } ?: 0L
+
+            runCatching {
+                cacheRepo.analyzeAppsCache(sharedTempBytes = tempBytes)
+            }.onSuccess { report ->
+                _uiState.update {
+                    it.copy(
+                        isScanningCache = false,
+                        cacheReport = report,
+                        permissions = it.permissions.copy(hasUsageStatsAccess = report.usageAccessGranted)
+                    )
+                }
+            }.onFailure { throwable ->
+                val detail = throwable.localizedMessage ?: "Read error"
+                _uiState.update {
+                    it.copy(
+                        isScanningCache = false,
+                        errorMessage = BilingualText(
+                            en = "Could not inspect app caches: $detail",
+                            ar = "تعذر حساب كاش التطبيقات: $detail"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun setLargeFileThresholdMb(thresholdMb: Int) {
+        _uiState.update { it.copy(largeFileThresholdMb = thresholdMb) }
+    }
+
+    fun selectCategoryForInspection(category: FileCategory?) {
+        _uiState.update { it.copy(selectedCategoryFilter = category) }
+    }
+
+    fun setHideSystemAppsInCache(hide: Boolean) {
+        _uiState.update { it.copy(hideSystemAppsInCache = hide) }
+    }
+
+    fun toggleFileSelection(fileId: String) {
+        _uiState.update { state ->
+            val updated = state.selectedFileIds.toMutableSet()
+            if (!updated.add(fileId)) {
+                updated.remove(fileId)
+            }
+            state.copy(selectedFileIds = updated)
+        }
+    }
+
+    fun clearSelection() {
+        _uiState.update { it.copy(selectedFileIds = emptySet()) }
+    }
+
+    fun autoSelectDuplicateExtras() {
+        val groups = _uiState.value.scanReport?.duplicateGroups.orEmpty()
+        val extraIds = groups.flatMap { group -> group.files.drop(1).map { it.id } }.toSet()
+        _uiState.update {
+            it.copy(
+                selectedFileIds = it.selectedFileIds + extraIds,
+                userBannerMessage = if (extraIds.isNotEmpty()) {
+                    BilingualText(
+                        en = "Selected ${extraIds.size} duplicate copies while keeping 1 safe original per group.",
+                        ar = "تم تحديد ${extraIds.size} نسخة مكررة مع الاحتفاظ بنسخة أصلية واحدة من كل ملف."
+                    )
+                } else {
+                    BilingualText(
+                        en = "No duplicate copies found to select.",
+                        ar = "لا توجد نسخ مكررة لتحديدها."
+                    )
+                }
+            )
+        }
+    }
+
+    fun requestDeleteSelectedFiles() {
+        val report = _uiState.value.scanReport ?: return
+        val selectedIds = _uiState.value.selectedFileIds
+        if (selectedIds.isEmpty()) return
+
+        val allIndexedFiles = report.allFilesByCategory.values.flatten().associateBy { it.id }
+        val itemsToDelete = selectedIds.mapNotNull { allIndexedFiles[it] }
+        if (itemsToDelete.isEmpty()) return
+
+        val groupsFullyDeleted = report.duplicateGroups.count { group ->
+            group.files.all { it.id in selectedIds }
+        }
+        val warning = if (groupsFullyDeleted > 0) {
+            BilingualText(
+                en = "Warning: You selected ALL copies in $groupsFullyDeleted duplicate group(s); no backup copy will remain.",
+                ar = "تنبيه مهم: لقد حددت جميع النسخ في $groupsFullyDeleted مجموعة من الملفات المكررة؛ سيؤدي ذلك لحذف الملف بالكامل دون إبقاء نسخة احتياطية."
+            )
+        } else {
+            null
+        }
+
+        _uiState.update {
+            it.copy(
+                pendingDeleteSummary = PendingDeleteSummary(
+                    actionType = DeleteActionType.SELECTED_FILES,
+                    title = BilingualText(
+                        en = "Confirm Safe File Deletion",
+                        ar = "تأكيد الحذف الآمن للملفات المحددة"
+                    ),
+                    itemsToDelete = itemsToDelete,
+                    warningMessage = warning
+                )
+            )
+        }
+    }
+
+    fun requestCleanDirectCacheAndTemp() {
+        val tempFiles = _uiState.value.scanReport
+            ?.allFilesByCategory
+            ?.get(FileCategory.TEMP)
+            .orEmpty()
+        val ownCache = _uiState.value.cacheReport?.ownAppCacheBytes ?: cacheRepo.calculateOwnCacheBytes()
+
+        if (tempFiles.isEmpty() && ownCache <= 0L) {
+            _uiState.update {
+                it.copy(
+                    userBannerMessage = BilingualText(
+                        en = "Direct cache and shared temporary files are already clean.",
+                        ar = "الكاش المباشر والملفات المؤقتة نظيفة بالفعل."
+                    )
+                )
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                pendingDeleteSummary = PendingDeleteSummary(
+                    actionType = DeleteActionType.DIRECT_CACHE_AND_TEMP,
+                    title = BilingualText(
+                        en = "Confirm Direct Cache & Temp Cleanup",
+                        ar = "تأكيد تنظيف الكاش المباشر والملفات المؤقتة"
+                    ),
+                    itemsToDelete = tempFiles,
+                    extraCacheBytes = ownCache
+                )
+            )
+        }
+    }
+
+    fun dismissDeleteConfirmation() {
+        _uiState.update { it.copy(pendingDeleteSummary = null) }
+    }
+
+    fun confirmPendingDeletion() {
+        val pending = _uiState.value.pendingDeleteSummary ?: return
+        if (_uiState.value.isDeleting) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isDeleting = true, pendingDeleteSummary = null) }
+
+            val result = when (pending.actionType) {
+                DeleteActionType.SELECTED_FILES ->
+                    storageRepo.deleteFilesSafely(pending.itemsToDelete)
+                DeleteActionType.DIRECT_CACHE_AND_TEMP ->
+                    cacheRepo.cleanDirectCacheAndTempFiles(pending.itemsToDelete)
+            }
+
+            val freedEn = FileFormatUtils.formatSize(result.freedBytes, AppLanguage.EN)
+            val freedAr = FileFormatUtils.formatSize(result.freedBytes, AppLanguage.AR)
+
+            val enMsg = buildString {
+                append("Cleaned ${result.deletedCount} item(s) and reclaimed $freedEn.")
+                if (result.failedCount > 0) {
+                    append(" (${result.failedCount} item(s) skipped due to OS restrictions).")
+                }
+            }
+            val arMsg = buildString {
+                append("تم تنظيف ${result.deletedCount} عنصر واستعادة $freedAr.")
+                if (result.failedCount > 0) {
+                    append(" (تعذر حذف ${result.failedCount} عنصر بسبب قيود النظام).")
+                }
+            }
+
+            _uiState.update {
+                it.copy(
+                    isDeleting = false,
+                    selectedFileIds = emptySet(),
+                    userBannerMessage = BilingualText(en = enMsg, ar = arMsg)
+                )
+            }
+            startStorageAnalysis()
+        }
+    }
+
+    fun buildSystemClearAllCacheIntent(): Intent {
+        return cacheRepo.buildSystemClearAllCacheIntent()
+    }
+
+    fun dismissBannerMessages() {
+        _uiState.update {
+            it.copy(userBannerMessage = null, errorMessage = null, permissionDeniedNotice = null)
+        }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "nabdh_cleaner_prefs"
+        private const val KEY_LANGUAGE = "app_language"
+    }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/ui/components/SafeDeleteDialog.kt>>>
+package com.nabdh.storagecleaner.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteForever
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.nabdh.storagecleaner.model.PendingDeleteSummary
+import com.nabdh.storagecleaner.ui.i18n.LocalAppStrings
+import com.nabdh.storagecleaner.util.FileFormatUtils
+
+@Composable
+fun SafeDeleteConfirmationDialog(
+    summary: PendingDeleteSummary,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val lang = strings.language
+
+    val categoryBreakdown = summary.itemsToDelete
+        .groupBy { it.category }
+        .mapValues { (_, list) -> list.size to list.sumOf { it.sizeBytes } }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Outlined.DeleteForever,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error
+            )
+        },
+        title = {
+            Text(
+                text = summary.title.get(lang),
+                style = MaterialTheme.typography.titleLarge
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(strings.totalSelectedItemsLabel, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            strings.itemCountValue(summary.totalCount),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(strings.expectedReclaimedLabel, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            FileFormatUtils.formatSize(summary.expectedReclaimedBytes, lang),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                if (summary.warningMessage != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.errorContainer)
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = summary.warningMessage.get(lang),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+
+                if (summary.extraCacheBytes > 0L) {
+                    Text(
+                        text = strings.ownCacheBullet(FileFormatUtils.formatSize(summary.extraCacheBytes, lang)),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+
+                if (categoryBreakdown.isNotEmpty()) {
+                    Text(
+                        text = strings.breakdownByCategoryLabel,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    categoryBreakdown.forEach { (cat, pair) ->
+                        Text(
+                            text = strings.categoryBreakdownBullet(
+                                cat.title(lang),
+                                pair.first,
+                                FileFormatUtils.formatSize(pair.second, lang)
+                            ),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+
+                if (summary.itemsToDelete.isNotEmpty()) {
+                    HorizontalDivider()
+                    Text(
+                        text = strings.filesPreviewLabel,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 160.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(summary.itemsToDelete.take(30), key = { it.id }) { file ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = file.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = FileFormatUtils.formatSize(file.sizeBytes, lang),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (summary.itemsToDelete.size > 30) {
+                            item {
+                                Text(
+                                    text = strings.moreFilesNote(summary.itemsToDelete.size - 30),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = strings.permanentDeleteWarning,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+            ) {
+                Text(strings.confirmFinalDeleteBtn)
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Text(strings.cancelBtn)
+            }
+        }
+    )
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/model/StorageModels.kt>>>
+package com.nabdh.storagecleaner.model
+
+import android.graphics.drawable.Drawable
+import android.net.Uri
+import com.nabdh.storagecleaner.ui.i18n.AppLanguage
+import com.nabdh.storagecleaner.ui.i18n.BilingualText
+
+enum class FileCategory(
+    val titleEn: String,
+    val titleAr: String,
+    val descriptionEn: String,
+    val descriptionAr: String
+) {
+    IMAGES("Images", "الصور", "Camera photos, screenshots, and graphics", "صور الكاميرا ولقطات الشاشة والرسوميات"),
+    VIDEOS("Videos", "الفيديوهات", "Recorded clips and downloaded movies", "مقاطع الفيديو المسجلة والمحملة"),
+    AUDIO("Audio", "الصوتيات", "Music tracks, voice notes, and recordings", "الملفات الصوتية والتسجيلات والموسيقى"),
+    DOCUMENTS("Documents", "المستندات", "PDFs, Office files, text, and spreadsheets", "ملفات PDF وOffice والنصوص والجداول"),
+    APKS("App Packages (APK)", "التطبيقات (APK)", "Downloaded installer packages safe to remove after install", "حزم تثبيت التطبيقات المحملة القابلة للإزالة بعد التثبيت"),
+    TEMP("Temporary & Junk", "ملفات مؤقتة", "Logs, backup leftovers, thumbnails, and temp cache", "ملفات السجلات والنسخ الاحتياطية المؤقتة والمخلفات"),
+    OTHER("Other", "أخرى", "Compressed archives and uncategorized files", "الملفات المضغوطة والملفات غير المصنفة");
+
+    fun title(lang: AppLanguage): String = if (lang == AppLanguage.AR) titleAr else titleEn
+    fun description(lang: AppLanguage): String = if (lang == AppLanguage.AR) descriptionAr else descriptionEn
+}
+
+enum class ScanSourceMode(
+    val labelEn: String,
+    val labelAr: String
+) {
+    FULL_STORAGE("Full Shared Storage Scan", "فحص شامل لوحدة التخزين المشتركة"),
+    SAF_FOLDER("Scoped Folder Scan (SAF)", "فحص مجلد محدد عبر إطار الوصول للملفات (SAF)"),
+    MEDIA_ONLY("MediaStore Scan (Limited Access)", "فحص الوسائط فقط (وضع الصلاحيات المحدودة)"),
+    NONE("Storage permission not granted yet", "لم يتم منح صلاحية وصول بعد");
+
+    fun label(lang: AppLanguage): String = if (lang == AppLanguage.AR) labelAr else labelEn
+}
+
+data class StorageOverview(
+    val totalBytes: Long = 0L,
+    val usedBytes: Long = 0L,
+    val availableBytes: Long = 0L
+) {
+    val usedFraction: Float
+        get() = if (totalBytes > 0L) (usedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
+}
+
+data class AnalyzedFileItem(
+    val id: String,
+    val name: String,
+    val displayPath: String,
+    val sizeBytes: Long,
+    val lastModifiedMillis: Long,
+    val category: FileCategory,
+    val absolutePath: String? = null,
+    val contentUri: Uri? = null,
+    val isSafDocument: Boolean = false
+)
+
+data class CategorySummary(
+    val category: FileCategory,
+    val fileCount: Int,
+    val totalBytes: Long,
+    val shareOfScanned: Float
+)
+
+data class DuplicateGroup(
+    val sha256Hash: String,
+    val sizePerFileBytes: Long,
+    val files: List<AnalyzedFileItem>
+) {
+    val reclaimableBytes: Long
+        get() = if (files.size > 1) sizePerFileBytes * (files.size - 1) else 0L
+}
+
+data class StorageScanReport(
+    val overview: StorageOverview,
+    val scanMode: ScanSourceMode,
+    val scannedFolderLabel: String,
+    val totalScannedFiles: Int,
+    val totalScannedBytes: Long,
+    val categories: List<CategorySummary>,
+    val allFilesByCategory: Map<FileCategory, List<AnalyzedFileItem>>,
+    val largeFiles: List<AnalyzedFileItem>,
+    val duplicateGroups: List<DuplicateGroup>
+)
+
+data class ScanProgress(
+    val stage: BilingualText,
+    val scannedCount: Int = 0,
+    val currentItem: String = ""
+)
+
+data class AppCacheInfo(
+    val packageName: String,
+    val appName: String,
+    val cacheBytes: Long,
+    val dataBytes: Long,
+    val appBytes: Long,
+    val isSystemApp: Boolean,
+    val icon: Drawable? = null
+)
+
+data class CacheAnalysisReport(
+    val ownAppCacheBytes: Long,
+    val sharedTempFilesBytes: Long,
+    val totalAppsCacheBytes: Long,
+    val appsWithCache: List<AppCacheInfo>,
+    val allScannedAppsCount: Int,
+    val usageAccessGranted: Boolean
+)
+
+enum class DeleteActionType {
+    SELECTED_FILES,
+    DIRECT_CACHE_AND_TEMP
+}
+
+data class PendingDeleteSummary(
+    val actionType: DeleteActionType,
+    val title: BilingualText,
+    val itemsToDelete: List<AnalyzedFileItem>,
+    val extraCacheBytes: Long = 0L,
+    val warningMessage: BilingualText? = null
+) {
+    val totalCount: Int
+        get() = itemsToDelete.size + if (extraCacheBytes > 0L) 1 else 0
+
+    val expectedReclaimedBytes: Long
+        get() = itemsToDelete.sumOf { it.sizeBytes } + extraCacheBytes
+}
+
+data class DeleteResult(
+    val deletedCount: Int,
+    val freedBytes: Long,
+    val failedCount: Int
+)
+
+data class AppPermissionsStatus(
+    val hasFullFileAccess: Boolean = false,
+    val hasMediaAccess: Boolean = false,
+    val hasSafTreeAccess: Boolean = false,
+    val safTreeLabel: String? = null,
+    val hasUsageStatsAccess: Boolean = false,
+    val sdkInt: Int = android.os.Build.VERSION.SDK_INT
+)
+<<<END_FILE>>>
+<<<FILE: app/src/test/java/com/nabdh/storagecleaner/StorageAndHashUnitTest.kt>>>
+package com.nabdh.storagecleaner
+
+import com.nabdh.storagecleaner.model.AnalyzedFileItem
+import com.nabdh.storagecleaner.model.FileCategory
+import com.nabdh.storagecleaner.ui.i18n.AppLanguage
+import com.nabdh.storagecleaner.util.FileFormatUtils
+import com.nabdh.storagecleaner.util.HashUtils
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class StorageAndHashUnitTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    @Test
+    fun classifyFile_mapsAllSevenCategoriesAccurately() {
+        assertEquals(FileCategory.IMAGES, FileFormatUtils.classifyFile("photo_01.heic"))
+        assertEquals(FileCategory.VIDEOS, FileFormatUtils.classifyFile("clip.mp4"))
+        assertEquals(FileCategory.AUDIO, FileFormatUtils.classifyFile("voice_note.opus"))
+        assertEquals(FileCategory.DOCUMENTS, FileFormatUtils.classifyFile("invoice.pdf"))
+        assertEquals(FileCategory.APKS, FileFormatUtils.classifyFile("release_v1.apk"))
+        assertEquals(FileCategory.TEMP, FileFormatUtils.classifyFile("crash.log"))
+        assertEquals(FileCategory.TEMP, FileFormatUtils.classifyFile(".thumbdata4-123"))
+        assertEquals(FileCategory.OTHER, FileFormatUtils.classifyFile("backup.zip"))
+    }
+
+    @Test
+    fun bilingualFormatting_switchesBetweenEnglishLtrAndArabicRtlCleanly() {
+        val sampleBytes = 5L * 1024L * 1024L // 5 MB
+        assertEquals("5.0 MB", FileFormatUtils.formatSize(sampleBytes, AppLanguage.EN))
+        assertEquals("5.0 م.ب", FileFormatUtils.formatSize(sampleBytes, AppLanguage.AR))
+        assertEquals(AppLanguage.AR, AppLanguage.EN.toggled())
+        assertEquals(AppLanguage.EN, AppLanguage.AR.toggled())
+    }
+
+    @Test
+    fun findDuplicateGroups_identifiesExactSha256MatchesAndIgnoresSameSizeDifferentContent() = runTest {
+        val contentA = ByteArray(24 * 1024) { (it % 251).toByte() }
+        val contentB = ByteArray(24 * 1024) { ((it * 7) % 251).toByte() }
+
+        val orig = tempFolder.newFile("report_original.pdf").apply {
+            writeBytes(contentA)
+            setLastModified(1_700_000_000_000L)
+        }
+        val copy = tempFolder.newFile("report_copy.pdf").apply {
+            writeBytes(contentA)
+            setLastModified(1_700_000_500_000L)
+        }
+        val sameSizeDifferent = tempFolder.newFile("different_same_size.pdf").apply {
+            writeBytes(contentB)
+        }
+
+        val items = listOf(orig, copy, sameSizeDifferent).map { f ->
+            AnalyzedFileItem(
+                id = f.absolutePath,
+                name = f.name,
+                displayPath = "/${f.name}",
+                sizeBytes = f.length(),
+                lastModifiedMillis = f.lastModified(),
+                category = FileCategory.DOCUMENTS,
+                absolutePath = f.absolutePath
+            )
+        }
+
+        val groups = HashUtils.findDuplicateGroups(
+            items = items,
+            minFileSizeBytes = 1024L,
+            streamOpener = { null }
+        )
+
+        assertEquals(1, groups.size)
+        val group = groups.first()
+        assertEquals(2, group.files.size)
+        assertEquals("report_original.pdf", group.files.first().name)
+        assertEquals(24L * 1024L, group.reclaimableBytes)
+        assertTrue(group.sha256Hash.length == 64)
+    }
+}
+<<<END_FILE>>>
