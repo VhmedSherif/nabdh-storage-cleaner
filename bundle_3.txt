@@ -1,0 +1,955 @@
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/ui/viewmodel/MainViewModel.kt>>>
+package com.nabdh.storagecleaner.ui.viewmodel
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.nabdh.storagecleaner.data.CacheCleanerRepository
+import com.nabdh.storagecleaner.data.StorageAnalyzerRepository
+import com.nabdh.storagecleaner.model.AnalyzedFileItem
+import com.nabdh.storagecleaner.model.AppPermissionsStatus
+import com.nabdh.storagecleaner.model.CacheAnalysisReport
+import com.nabdh.storagecleaner.model.DeleteActionType
+import com.nabdh.storagecleaner.model.FileCategory
+import com.nabdh.storagecleaner.model.PendingDeleteSummary
+import com.nabdh.storagecleaner.model.ScanProgress
+import com.nabdh.storagecleaner.model.StorageOverview
+import com.nabdh.storagecleaner.model.StorageScanReport
+import com.nabdh.storagecleaner.util.FileFormatUtils
+import com.nabdh.storagecleaner.util.PermissionHelper
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * الحالة المركزية الموحدة لواجهة المستخدم (Unidirectional Data Flow).
+ */
+data class MainUiState(
+    val permissions: AppPermissionsStatus = AppPermissionsStatus(),
+    val safTreeUri: Uri? = null,
+    val storageOverview: StorageOverview = StorageOverview(),
+    val scanReport: StorageScanReport? = null,
+    val cacheReport: CacheAnalysisReport? = null,
+    val isScanningStorage: Boolean = false,
+    val isScanningCache: Boolean = false,
+    val isDeleting: Boolean = false,
+    val scanProgress: ScanProgress? = null,
+    val selectedFileIds: Set<String> = emptySet(),
+    val largeFileThresholdMb: Int = 10,
+    val selectedCategoryFilter: FileCategory? = null,
+    val hideSystemAppsInCache: Boolean = false,
+    val pendingDeleteSummary: PendingDeleteSummary? = null,
+    val userBannerMessage: String? = null,
+    val errorMessage: String? = null,
+    val permissionDeniedNotice: String? = null
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val storageRepo = StorageAnalyzerRepository(application.applicationContext)
+    private val cacheRepo = CacheCleanerRepository(application.applicationContext)
+
+    private val _uiState = MutableStateFlow(MainUiState())
+    val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+
+    private var scanJob: Job? = null
+
+    init {
+        refreshPermissionsAndData()
+    }
+
+    /**
+     * تحديث حالة الصلاحيات وقراءة نظرة التخزين والكاش، وبدء فحص الملفات تلقائياً إذا كانت الصلاحية متوفرة.
+     */
+    fun refreshPermissionsAndData() {
+        val ctx = getApplication<Application>().applicationContext
+        val currentSafUri = _uiState.value.safTreeUri
+        val safLabel = currentSafUri?.let { DocumentFile.fromTreeUri(ctx, it)?.name ?: it.lastPathSegment }
+
+        val permStatus = AppPermissionsStatus(
+            hasFullFileAccess = PermissionHelper.hasFullStorageAccess(ctx),
+            hasMediaAccess = PermissionHelper.hasPartialMediaAccess(ctx),
+            hasSafTreeAccess = currentSafUri != null,
+            safTreeLabel = safLabel,
+            hasUsageStatsAccess = PermissionHelper.hasUsageStatsPermission(ctx)
+        )
+
+        val overview = storageRepo.readStorageOverview()
+        _uiState.update {
+            it.copy(
+                permissions = permStatus,
+                storageOverview = overview,
+                permissionDeniedNotice = if (permStatus.hasFullFileAccess || permStatus.hasSafTreeAccess || permStatus.hasMediaAccess) {
+                    null
+                } else {
+                    it.permissionDeniedNotice
+                }
+            )
+        }
+
+        val canScanFiles = permStatus.hasFullFileAccess || permStatus.hasSafTreeAccess || permStatus.hasMediaAccess
+        if (canScanFiles && _uiState.value.scanReport == null && !_uiState.value.isScanningStorage) {
+            startStorageAnalysis()
+        } else {
+            refreshCacheAnalysis()
+        }
+    }
+
+    /**
+     * حفظ مجلد تم اختياره عبر Storage Access Framework كبديل مرن عند رفض صلاحية كل الملفات.
+     */
+    fun onSafFolderSelected(uri: Uri?) {
+        if (uri == null) {
+            _uiState.update {
+                it.copy(permissionDeniedNotice = "لم يتم اختيار مجلد؛ يمكنك المحاولة مجدداً أو منح صلاحية إدارة الملفات في أي وقت.")
+            }
+            return
+        }
+        val ctx = getApplication<Application>().applicationContext
+        runCatching {
+            val takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            ctx.contentResolver.takePersistableUriPermission(uri, takeFlags)
+        }
+        val label = DocumentFile.fromTreeUri(ctx, uri)?.name ?: uri.lastPathSegment ?: "مجلد مختار"
+        _uiState.update {
+            it.copy(
+                safTreeUri = uri,
+                permissions = it.permissions.copy(hasSafTreeAccess = true, safTreeLabel = label),
+                permissionDeniedNotice = null,
+                userBannerMessage = "تم ربط المجلد «$label» بنجاح عبر إطار الوصول الآمن (SAF)."
+            )
+        }
+        startStorageAnalysis()
+    }
+
+    /**
+     * التعامل اللطيف مع رفض الصلاحيات التشغيلية مع شرح الخيارات البديلة.
+     */
+    fun onRuntimePermissionResult(grantedMap: Map<String, Boolean>) {
+        val anyGranted = grantedMap.values.any { it }
+        if (anyGranted) {
+            _uiState.update { it.copy(permissionDeniedNotice = null) }
+            refreshPermissionsAndData()
+        } else {
+            _uiState.update {
+                it.copy(
+                    permissionDeniedNotice = "تم رفض صلاحية الوصول للوسائط. يظل بإمكانك اختيار مجلد محدد عبر زر «اختيار مجلد (SAF)» أو تنظيف الكاش المؤقت دون منح وصول شامل."
+                )
+            }
+        }
+    }
+
+    /**
+     * تشغيل محرك تحليل الملفات واكتشاف الملفات الكبيرة والمكررة بالتجزئة.
+     */
+    fun startStorageAnalysis() {
+        if (_uiState.value.isScanningStorage) return
+        scanJob?.cancel()
+        scanJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isScanningStorage = true,
+                    errorMessage = null,
+                    selectedFileIds = emptySet(),
+                    scanProgress = ScanProgress("بدء فحص وحدة التخزين...")
+                )
+            }
+            runCatching {
+                storageRepo.analyzeStorage(
+                    safTreeUri = _uiState.value.safTreeUri,
+                    largeFileMinBytes = 10L * 1024L * 1024L,
+                    onProgress = { progress ->
+                        _uiState.update { state -> state.copy(scanProgress = progress) }
+                    }
+                )
+            }.onSuccess { report ->
+                _uiState.update {
+                    it.copy(
+                        isScanningStorage = false,
+                        scanProgress = null,
+                        storageOverview = report.overview,
+                        scanReport = report
+                    )
+                }
+                refreshCacheAnalysis()
+            }.onFailure { throwable ->
+                _uiState.update {
+                    it.copy(
+                        isScanningStorage = false,
+                        scanProgress = null,
+                        errorMessage = "تعذر إكمال تحليل الملفات: ${throwable.localizedMessage ?: "خطأ غير متوقع"}"
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * تحديث حساب حجم الكاش للتطبيقات المثبتة والكاش المؤقت.
+     */
+    fun refreshCacheAnalysis() {
+        if (_uiState.value.isScanningCache) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isScanningCache = true) }
+            val tempBytes = _uiState.value.scanReport
+                ?.allFilesByCategory
+                ?.get(FileCategory.TEMP)
+                ?.sumOf { it.sizeBytes } ?: 0L
+
+            runCatching {
+                cacheRepo.analyzeAppsCache(sharedTempBytes = tempBytes)
+            }.onSuccess { report ->
+                _uiState.update {
+                    it.copy(
+                        isScanningCache = false,
+                        cacheReport = report,
+                        permissions = it.permissions.copy(hasUsageStatsAccess = report.usageAccessGranted)
+                    )
+                }
+            }.onFailure { throwable ->
+                _uiState.update {
+                    it.copy(
+                        isScanningCache = false,
+                        errorMessage = "تعذر حساب كاش التطبيقات: ${throwable.localizedMessage ?: "خطأ في القراءة"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun setLargeFileThresholdMb(thresholdMb: Int) {
+        _uiState.update { it.copy(largeFileThresholdMb = thresholdMb) }
+    }
+
+    fun selectCategoryForInspection(category: FileCategory?) {
+        _uiState.update { it.copy(selectedCategoryFilter = category) }
+    }
+
+    fun setHideSystemAppsInCache(hide: Boolean) {
+        _uiState.update { it.copy(hideSystemAppsInCache = hide) }
+    }
+
+    fun toggleFileSelection(fileId: String) {
+        _uiState.update { state ->
+            val updated = state.selectedFileIds.toMutableSet()
+            if (!updated.add(fileId)) {
+                updated.remove(fileId)
+            }
+            state.copy(selectedFileIds = updated)
+        }
+    }
+
+    fun clearSelection() {
+        _uiState.update { it.copy(selectedFileIds = emptySet()) }
+    }
+
+    /**
+     * تحديد النسخ المكررة تلقائياً مع إبقاء النسخة الأصلية الأولى في كل مجموعة بأمان.
+     */
+    fun autoSelectDuplicateExtras() {
+        val groups = _uiState.value.scanReport?.duplicateGroups.orEmpty()
+        val extraIds = groups.flatMap { group -> group.files.drop(1).map { it.id } }.toSet()
+        _uiState.update {
+            it.copy(
+                selectedFileIds = it.selectedFileIds + extraIds,
+                userBannerMessage = if (extraIds.isNotEmpty()) {
+                    "تم تحديد ${extraIds.size} نسخة مكررة مع الاحتفاظ بنسخة أصلية واحدة من كل ملف."
+                } else {
+                    "لا توجد نسخ مكررة لتحديدها."
+                }
+            )
+        }
+    }
+
+    /**
+     * فتح نافذة التأكيد الصريح لحذف الملفات المحددة مع عرض الملخص والمساحة المتوقعة والتحذيرات.
+     */
+    fun requestDeleteSelectedFiles() {
+        val report = _uiState.value.scanReport ?: return
+        val selectedIds = _uiState.value.selectedFileIds
+        if (selectedIds.isEmpty()) return
+
+        val allIndexedFiles = report.allFilesByCategory.values.flatten().associateBy { it.id }
+        val itemsToDelete = selectedIds.mapNotNull { allIndexedFiles[it] }
+        if (itemsToDelete.isEmpty()) return
+
+        // فحص أمان: تنبيه المستخدم إذا حدد جميع النسخ في أي مجموعة مكررات دون ترك نسخة واحدة
+        val groupsFullyDeleted = report.duplicateGroups.count { group ->
+            group.files.all { it.id in selectedIds }
+        }
+        val warning = if (groupsFullyDeleted > 0) {
+            "تنبيه مهم: لقد حددت جميع النسخ في $groupsFullyDeleted مجموعة من الملفات المكررة؛ سيؤدي ذلك لحذف الملف بالكامل دون إبقاء نسخة احتياطية."
+        } else {
+            null
+        }
+
+        _uiState.update {
+            it.copy(
+                pendingDeleteSummary = PendingDeleteSummary(
+                    actionType = DeleteActionType.SELECTED_FILES,
+                    titleAr = "تأكيد الحذف الآمن للملفات المحددة",
+                    itemsToDelete = itemsToDelete,
+                    warningMessageAr = warning
+                )
+            )
+        }
+    }
+
+    /**
+     * فتح نافذة التأكيد لتنظيف الكاش المباشر والملفات المؤقتة القابلة للإزالة.
+     */
+    fun requestCleanDirectCacheAndTemp() {
+        val tempFiles = _uiState.value.scanReport
+            ?.allFilesByCategory
+            ?.get(FileCategory.TEMP)
+            .orEmpty()
+        val ownCache = _uiState.value.cacheReport?.ownAppCacheBytes ?: cacheRepo.calculateOwnCacheBytes()
+
+        if (tempFiles.isEmpty() && ownCache <= 0L) {
+            _uiState.update {
+                it.copy(userBannerMessage = "الكاش المباشر والملفات المؤقتة نظيفة بالفعل.")
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                pendingDeleteSummary = PendingDeleteSummary(
+                    actionType = DeleteActionType.DIRECT_CACHE_AND_TEMP,
+                    titleAr = "تأكيد تنظيف الكاش المباشر والملفات المؤقتة",
+                    itemsToDelete = tempFiles,
+                    extraCacheBytes = ownCache
+                )
+            )
+        }
+    }
+
+    fun dismissDeleteConfirmation() {
+        _uiState.update { it.copy(pendingDeleteSummary = null) }
+    }
+
+    /**
+     * تنفيذ الحذف الفعلي فقط بعد ضغط المستخدم على زر التأكيد الصريح داخل نافذة المراجعة.
+     */
+    fun confirmPendingDeletion() {
+        val pending = _uiState.value.pendingDeleteSummary ?: return
+        if (_uiState.value.isDeleting) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isDeleting = true, pendingDeleteSummary = null) }
+
+            val result = when (pending.actionType) {
+                DeleteActionType.SELECTED_FILES ->
+                    storageRepo.deleteFilesSafely(pending.itemsToDelete)
+                DeleteActionType.DIRECT_CACHE_AND_TEMP ->
+                    cacheRepo.cleanDirectCacheAndTempFiles(pending.itemsToDelete)
+            }
+
+            val summaryMsg = buildString {
+                append("تم تنظيف ${result.deletedCount} عنصر واستعادة ${FileFormatUtils.formatSizeAr(result.freedBytes)}.")
+                if (result.failedCount > 0) {
+                    append(" (تعذر حذف ${result.failedCount} عنصر بسبب قيود النظام).")
+                }
+            }
+
+            _uiState.update {
+                it.copy(
+                    isDeleting = false,
+                    selectedFileIds = emptySet(),
+                    userBannerMessage = summaryMsg
+                )
+            }
+            startStorageAnalysis()
+        }
+    }
+
+    fun buildSystemClearAllCacheIntent(): Intent {
+        return cacheRepo.buildSystemClearAllCacheIntent()
+    }
+
+    fun dismissBannerMessages() {
+        _uiState.update {
+            it.copy(userBannerMessage = null, errorMessage = null, permissionDeniedNotice = null)
+        }
+    }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/ui/screens/PermissionsScreen.kt>>>
+package com.nabdh.storagecleaner.ui.screens
+
+import android.os.Build
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Pending
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.nabdh.storagecleaner.model.AppPermissionsStatus
+
+/**
+ * شاشة إدارة الصلاحيات والشفافية الأمنية:
+ * تشرح للمستخدم سبب طلب كل صلاحية حسب إصدار أندرويد الحالي، وتوفر بدائل تعمل حتى عند رفض الصلاحيات.
+ */
+@Composable
+fun PermissionsScreen(
+    permissions: AppPermissionsStatus,
+    onRequestFullStorage: () -> Unit,
+    onRequestRuntimeMedia: () -> Unit,
+    onRequestSafFolder: () -> Unit,
+    onRequestUsageStats: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "إصدار النظام على هاتفك: Android API ${permissions.sdkInt}. جميع عمليات الفحص والتجزئة (SHA-256) تتم محلياً على جهازك بالكامل دون أي اتصال بالإنترنت.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+        }
+
+        // 1. صلاحية إدارة كل الملفات أو التخزين القياسي
+        item {
+            val title = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                "1. صلاحية الوصول الشامل للملفات (MANAGE_EXTERNAL_STORAGE)"
+            } else {
+                "1. صلاحية قراءة وكتابة التخزين (READ/WRITE_EXTERNAL_STORAGE)"
+            }
+            PermissionExplanationCard(
+                title = title,
+                isGranted = permissions.hasFullFileAccess,
+                whyNeeded = "تُستخدم لمسح جميع مجلدات التخزين المشترك وتصنيف المستندات وملفات APK والملفات المؤقتة واكتشاف المكررات عبر كامل الهاتف.",
+                ifDeclined = "عند رفضها لا يتوقف التطبيق؛ يمكنك استخدام البديل أدناه (اختيار مجلد محدد عبر SAF أو فحص الوسائط فقط).",
+                actionLabel = if (permissions.hasFullFileAccess) "ممنوحة بالفعل" else "منح صلاحية الملفات",
+                onAction = onRequestFullStorage
+            )
+        }
+
+        // 2. بديل Storage Access Framework الخصوصي
+        item {
+            PermissionExplanationCard(
+                title = "2. البديل الخصوصي: إطار الوصول للملفات (Storage Access Framework)",
+                isGranted = permissions.hasSafTreeAccess,
+                whyNeeded = if (permissions.safTreeLabel != null) {
+                    "المجلد المرتبط حالياً: «${permissions.safTreeLabel}». يتيح فحص وحذف المكررات داخل المجلد المختار فقط دون منح وصول لبقية الهاتف."
+                } else {
+                    "خيار مثالي إذا رغبت في فحص مجلد بعينه فقط (مثل المستندات أو مجلد عمل) دون تفعيل صلاحية كل الملفات."
+                },
+                ifDeclined = "اختياري بالكامل ولا يُطلب إلا عند رغبتك في تحديد مجلد بعينه.",
+                actionLabel = "اختيار مجلد عبر النظام (SAF)",
+                onAction = onRequestSafFolder,
+                alwaysAllowAction = true
+            )
+        }
+
+        // 3. صلاحية الوسائط الجزئية في أندرويد 13+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            item {
+                PermissionExplanationCard(
+                    title = "3. صلاحيات الوسائط الانتقائية (أندرويد 13+)",
+                    isGranted = permissions.hasMediaAccess,
+                    whyNeeded = "تسمح بتحليل الصور والفيديوهات والصوتيات فقط عبر MediaStore إذا لم ترغب بمنح صلاحية إدارة كل الملفات.",
+                    ifDeclined = "يمكنك الاستغناء عنها تماماً إذا منحت صلاحية إدارة كل الملفات أو اخترت مجلداً عبر SAF.",
+                    actionLabel = if (permissions.hasMediaAccess) "مفعلة" else "طلب صلاحية الوسائط",
+                    onAction = onRequestRuntimeMedia
+                )
+            }
+        }
+
+        // 4. صلاحية إحصاءات الاستخدام لقراءة كاش التطبيقات
+        item {
+            PermissionExplanationCard(
+                title = "4. صلاحية إحصاءات الاستخدام (PACKAGE_USAGE_STATS)",
+                isGranted = permissions.hasUsageStatsAccess,
+                whyNeeded = "ضرورية في أندرويد 8.0+ لتمكين خدمة النظام StorageStatsManager من حساب حجم الكاش المؤقت لكل تطبيق مثبت.",
+                ifDeclined = "عند رفضها تظل قادراً على تنظيف كاش التطبيق المباشر والملفات المؤقتة وتشغيل نافذة مسح كاش النظام الكلي، لكن لن يظهر تفصيل حجم الكاش لكل تطبيق على حدة.",
+                actionLabel = if (permissions.hasUsageStatsAccess) "ممنوحة بالفعل" else "فتح إعدادات الاستخدام",
+                onAction = onRequestUsageStats
+            )
+        }
+    }
+}
+
+@Composable
+private fun PermissionExplanationCard(
+    title: String,
+    isGranted: Boolean,
+    whyNeeded: String,
+    ifDeclined: String,
+    actionLabel: String,
+    onAction: () -> Unit,
+    alwaysAllowAction: Boolean = false
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = if (isGranted) Icons.Outlined.CheckCircle else Icons.Outlined.Pending,
+                    contentDescription = null,
+                    tint = if (isGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Text(
+                text = "لماذا نطلبها؟ $whyNeeded",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Text(
+                text = "عند الرفض: $ifDeclined",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isGranted) "الحالة: ممنوحة" else "الحالة: غير مفعلة",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isGranted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (alwaysAllowAction) {
+                    OutlinedButton(onClick = onAction) {
+                        Icon(Icons.Outlined.FolderOpen, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(actionLabel)
+                    }
+                } else {
+                    Button(onClick = onAction, enabled = !isGranted) {
+                        Text(actionLabel)
+                    }
+                }
+            }
+        }
+    }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/data/CacheCleanerRepository.kt>>>
+package com.nabdh.storagecleaner.data
+
+import android.app.usage.StorageStatsManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Process
+import android.os.storage.StorageManager
+import com.nabdh.storagecleaner.model.AnalyzedFileItem
+import com.nabdh.storagecleaner.model.AppCacheInfo
+import com.nabdh.storagecleaner.model.CacheAnalysisReport
+import com.nabdh.storagecleaner.model.DeleteResult
+import com.nabdh.storagecleaner.util.PermissionHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * مستودع حساب حجم الكاش للتطبيقات وتنفيذ التنظيف المباشر والنظامي المتاح في أندرويد الحديث.
+ */
+class CacheCleanerRepository(private val context: Context) {
+
+    /**
+     * تحليل كاش التطبيق الحالي + كاش جميع التطبيقات المثبتة عبر StorageStatsManager.
+     */
+    suspend fun analyzeAppsCache(sharedTempBytes: Long): CacheAnalysisReport = withContext(Dispatchers.IO) {
+        val ownCacheBytes = calculateOwnCacheBytes()
+        val hasUsageAccess = PermissionHelper.hasUsageStatsPermission(context)
+
+        if (!hasUsageAccess) {
+            return@withContext CacheAnalysisReport(
+                ownAppCacheBytes = ownCacheBytes,
+                sharedTempFilesBytes = sharedTempBytes,
+                totalAppsCacheBytes = ownCacheBytes,
+                appsWithCache = emptyList(),
+                allScannedAppsCount = 0,
+                usageAccessGranted = false
+            )
+        }
+
+        val pm = context.packageManager
+        val storageStatsManager =
+            context.getSystemService(Context.STORAGE_STATS_SERVICE) as StorageStatsManager
+        val userHandle = Process.myUserHandle()
+
+        val installedApps = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getInstalledApplications(0)
+        }
+
+        val appCacheList = mutableListOf<AppCacheInfo>()
+        var totalAppsCache = 0L
+
+        for (appInfo in installedApps) {
+            currentCoroutineContext().ensureActive()
+            runCatching {
+                val storageUuid = appInfo.storageUuid
+                val stats = storageStatsManager.queryStatsForPackage(
+                    storageUuid,
+                    appInfo.packageName,
+                    userHandle
+                )
+                val cacheBytes = stats.cacheBytes.coerceAtLeast(0L)
+                totalAppsCache += cacheBytes
+
+                if (cacheBytes > 0L) {
+                    val label = pm.getApplicationLabel(appInfo)?.toString()
+                        ?.takeIf { it.isNotBlank() } ?: appInfo.packageName
+                    val icon = runCatching { pm.getApplicationIcon(appInfo) }.getOrNull()
+                    val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0 &&
+                        (appInfo.flags and ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+
+                    appCacheList.add(
+                        AppCacheInfo(
+                            packageName = appInfo.packageName,
+                            appName = label,
+                            cacheBytes = cacheBytes,
+                            dataBytes = stats.dataBytes.coerceAtLeast(0L),
+                            appBytes = stats.appBytes.coerceAtLeast(0L),
+                            isSystemApp = isSystem,
+                            icon = icon
+                        )
+                    )
+                }
+            }
+        }
+
+        CacheAnalysisReport(
+            ownAppCacheBytes = ownCacheBytes,
+            sharedTempFilesBytes = sharedTempBytes,
+            totalAppsCacheBytes = totalAppsCache.coerceAtLeast(ownCacheBytes),
+            appsWithCache = appCacheList.sortedByDescending { it.cacheBytes },
+            allScannedAppsCount = installedApps.size,
+            usageAccessGranted = true
+        )
+    }
+
+    /**
+     * حساب حجم الكاش الداخلي والخارجي الخاص بتطبيق نبض التخزين نفسه.
+     */
+    fun calculateOwnCacheBytes(): Long {
+        val dirs = buildList {
+            add(context.cacheDir)
+            add(context.codeCacheDir)
+            context.externalCacheDirs?.filterNotNull()?.let { addAll(it) }
+        }.distinctBy { it.absolutePath }
+
+        return dirs.sumOf { folderSize(it) }
+    }
+
+    /**
+     * تنظيف الكاش المتاح برمجياً بشكل مباشر (كاش التطبيق نفسه + الملفات المؤقتة المحددة في التخزين المشترك).
+     */
+    suspend fun cleanDirectCacheAndTempFiles(
+        tempFilesToDelete: List<AnalyzedFileItem>
+    ): DeleteResult = withContext(Dispatchers.IO) {
+        val beforeOwnCache = calculateOwnCacheBytes()
+        val ownDirs = buildList {
+            add(context.cacheDir)
+            add(context.codeCacheDir)
+            context.externalCacheDirs?.filterNotNull()?.let { addAll(it) }
+        }.distinctBy { it.absolutePath }
+
+        var cleanedOwnDir = false
+        for (dir in ownDirs) {
+            if (deleteChildrenOnly(dir)) {
+                cleanedOwnDir = true
+            }
+        }
+        val afterOwnCache = calculateOwnCacheBytes()
+        val freedFromOwnCache = (beforeOwnCache - afterOwnCache).coerceAtLeast(0L)
+
+        var deletedFilesCount = if (cleanedOwnDir && freedFromOwnCache > 0L) 1 else 0
+        var freedTotal = freedFromOwnCache
+        var failedCount = 0
+
+        for (tempItem in tempFilesToDelete) {
+            currentCoroutineContext().ensureActive()
+            val deleted = runCatching {
+                when {
+                    tempItem.absolutePath != null -> File(tempItem.absolutePath).delete()
+                    tempItem.contentUri != null ->
+                        context.contentResolver.delete(tempItem.contentUri, null, null) > 0
+                    else -> false
+                }
+            }.getOrDefault(false)
+
+            if (deleted) {
+                deletedFilesCount++
+                freedTotal += tempItem.sizeBytes
+            } else {
+                failedCount++
+            }
+        }
+
+        DeleteResult(
+            deletedCount = deletedFilesCount,
+            freedBytes = freedTotal,
+            failedCount = failedCount
+        )
+    }
+
+    /**
+     * إنشاء Intent رسمي لطلب مسح الكاش على مستوى النظام:
+     * - في أندرويد 11+ (API 30+): يستدعي نافذة النظام الرسمية ACTION_CLEAR_APP_CACHE لمسح كاش جميع التطبيقات بموافقة المستخدم.
+     * - في الإصدارات الأقدم أو عند عدم دعم الروم: ينتقل إلى مدير التخزين الرسمي ACTION_MANAGE_STORAGE.
+     */
+    fun buildSystemClearAllCacheIntent(): Intent {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val clearAllIntent = Intent(StorageManager.ACTION_CLEAR_APP_CACHE)
+            if (clearAllIntent.resolveActivity(context.packageManager) != null) {
+                return clearAllIntent
+            }
+        }
+        val manageStorageIntent = Intent(StorageManager.ACTION_MANAGE_STORAGE)
+        if (manageStorageIntent.resolveActivity(context.packageManager) != null) {
+            return manageStorageIntent
+        }
+        return Intent(android.provider.Settings.ACTION_INTERNAL_STORAGE_SETTINGS)
+    }
+
+    private fun folderSize(dir: File?): Long {
+        if (dir == null || !dir.exists()) return 0L
+        if (dir.isFile) return dir.length()
+        val children = dir.listFiles() ?: return 0L
+        var total = 0L
+        for (child in children) {
+            total += if (child.isDirectory) folderSize(child) else child.length()
+        }
+        return total
+    }
+
+    private fun deleteChildrenOnly(dir: File?): Boolean {
+        if (dir == null || !dir.exists() || !dir.isDirectory) return false
+        val children = dir.listFiles() ?: return false
+        var anyDeleted = false
+        for (child in children) {
+            if (child.isDirectory) {
+                deleteChildrenOnly(child)
+            }
+            if (runCatching { child.delete() }.getOrDefault(false)) {
+                anyDeleted = true
+            }
+        }
+        return anyDeleted
+    }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/ui/theme/Theme.kt>>>
+package com.nabdh.storagecleaner.ui.theme
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+
+private val LightColors = lightColorScheme(
+    primary = EmeraldPrimary,
+    onPrimary = EmeraldOnPrimary,
+    primaryContainer = EmeraldPrimaryContainer,
+    onPrimaryContainer = EmeraldOnPrimaryContainer,
+    secondary = SlateSecondary,
+    onSecondary = SlateOnSecondary,
+    secondaryContainer = SlateSecondaryContainer,
+    onSecondaryContainer = SlateOnSecondaryContainer,
+    tertiary = AmberTertiary,
+    tertiaryContainer = AmberTertiaryContainer,
+    error = DangerRed,
+    errorContainer = DangerContainer,
+    background = SurfaceLight,
+    surface = SurfaceCardLight,
+    surfaceVariant = Color(0xFFE7F0EC)
+)
+
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFF67DBB1),
+    onPrimary = Color(0xFF003826),
+    primaryContainer = Color(0xFF005139),
+    onPrimaryContainer = Color(0xFF85F8CC),
+    secondary = Color(0xFF9CCBD8),
+    onSecondary = Color(0xFF003540),
+    secondaryContainer = Color(0xFF1A4B57),
+    onSecondaryContainer = Color(0xFFB8E7F5),
+    tertiary = Color(0xFFFFB869),
+    tertiaryContainer = Color(0xFF744200),
+    background = SurfaceDark,
+    surface = SurfaceCardDark,
+    surfaceVariant = Color(0xFF25312C)
+)
+
+/**
+ * سمة Material 3 العربية مع فرض اتجاه التخطيط من اليمين إلى اليسار (RTL) في كافة الشاشات.
+ */
+@Composable
+fun NabdhStorageCleanerTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit
+) {
+    val colorScheme = if (darkTheme) DarkColors else LightColors
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = AppTypography,
+            content = content
+        )
+    }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/AndroidManifest.xml>>>
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- صلاحية إدارة كل الملفات في أندرويد 11+ لتحليل كامل التخزين واكتشاف المكررات -->
+    <uses-permission
+        android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
+        tools:ignore="ScopedStorage" />
+
+    <!-- صلاحيات التخزين للإصدارات الأقدم (أندرويد 8 إلى 12) -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+
+    <!-- صلاحيات الوسائط الجزئية في أندرويد 13+ كخيار بديل لطيف عند رفض صلاحية كل الملفات -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+
+    <!-- صلاحية إحصاءات الاستخدام لقراءة حجم كاش التطبيقات عبر StorageStatsManager -->
+    <uses-permission
+        android:name="android.permission.PACKAGE_USAGE_STATS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!-- السماح باستعراض قائمة التطبيقات المثبتة لحساب حجم الكاش لكل تطبيق في أندرويد 11+ -->
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <application
+        android:allowBackup="true"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="@string/app_name"
+        android:requestLegacyExternalStorage="true"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.NabdhStorageCleaner">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>
+<<<END_FILE>>>
+<<<FILE: app/src/main/res/drawable/ic_launcher_background.xml>>>
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#0B6E4F"
+        android:pathData="M0,0h108v108h-108z" />
+    <path
+        android:fillColor="#118A65"
+        android:pathData="M0,54a54,54 0 1,0 108,0a54,54 0 1,0 -108,0" />
+</vector>
+<<<END_FILE>>>
+<<<FILE: app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml>>>
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/ic_launcher_background" />
+    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+</adaptive-icon>
+<<<END_FILE>>>
+<<<FILE: app/src/main/res/values/themes.xml>>>
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.NabdhStorageCleaner" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
+<<<END_FILE>>>
