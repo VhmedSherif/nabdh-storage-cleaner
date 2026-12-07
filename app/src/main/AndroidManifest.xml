@@ -2,12 +2,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- صلاحية إدارة كل الملفات في أندرويد 11+ لتحليل كامل التخزين واكتشاف المكررات -->
+    <!-- All-files access on Android 11+ for full storage analysis, empty folders & CorpseFinder -->
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
-    <!-- صلاحيات التخزين للإصدارات الأقدم (أندرويد 8 إلى 12) -->
+    <!-- Legacy shared storage access (Android 8.0 - 12) -->
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -15,22 +15,26 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
 
-    <!-- صلاحيات الوسائط الجزئية في أندرويد 13+ كخيار بديل لطيف عند رفض صلاحية كل الملفات -->
+    <!-- Granular media permissions on Android 13+ as privacy fallback -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
 
-    <!-- صلاحية إحصاءات الاستخدام لقراءة حجم كاش التطبيقات عبر StorageStatsManager -->
+    <!-- Usage stats access for StorageStatsManager cache & UsageStatsManager dormant apps -->
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
 
-    <!-- السماح باستعراض قائمة التطبيقات المثبتة لحساب حجم الكاش لكل تطبيق في أندرويد 11+ -->
+    <!-- Installed package visibility for per-app cache, redundant APK check & CorpseFinder -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
 
+    <!-- System-confirmed app uninstall dialog for Unused Apps manager -->
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+
     <application
+        android:name=".NabdhApplication"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -48,6 +52,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 
 </manifest>
