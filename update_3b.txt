@@ -1,0 +1,791 @@
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/data/repository/FilePreviewRepositoryImpl.kt>>>
+package com.nabdh.storagecleaner.data.repository
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import android.graphics.pdf.PdfRenderer
+import android.media.MediaMetadataRetriever
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.util.LruCache
+import android.webkit.MimeTypeMap
+import androidx.core.content.FileProvider
+import com.nabdh.storagecleaner.domain.model.*
+import com.nabdh.storagecleaner.domain.repository.*
+import com.nabdh.storagecleaner.domain.usecase.*
+import com.nabdh.storagecleaner.util.FileFormatUtils
+import com.nabdh.storagecleaner.util.HashUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.InputStream
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+import java.util.zip.ZipInputStream
+class FilePreviewRepositoryImpl(
+  private val context: Context,
+  private val appInspectorRepository: AppInspectorRepository,
+  private val classifyFileUseCase: ClassifyFileUseCase
+) : FilePreviewRepository {
+  private val thumbnailCache = object : LruCache<String, Bitmap>(16 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int {
+      return (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+  }
+  override fun getCachedThumbnail(itemId: String): Bitmap? {
+    return thumbnailCache.get(itemId)
+  }
+  override suspend fun loadThumbnail(item: AnalyzedFileItem, maxDimensionPx: Int): Bitmap? = withContext(Dispatchers.IO) {
+    if (item.isDirectory) return@withContext null
+    thumbnailCache.get(item.id)?.let { return@withContext it }
+    val decoded: Bitmap? = when (item.category) {
+      FileCategory.IMAGES -> decodeSampledImage(item, maxDimensionPx).first
+      FileCategory.VIDEOS -> extractVideoFrameAndMeta(item, maxDimensionPx).first
+      FileCategory.APKS -> item.absolutePath?.let { extractApkIconBitmap(it, maxDimensionPx) }
+      FileCategory.DOCUMENTS -> {
+        if (classifyFileUseCase.isPdfDocument(item.name)) {
+          renderPdfFirstPage(item, maxDimensionPx).first
+        } else {
+          null
+        }
+      }
+      else -> null
+    }
+    if (decoded != null) {
+      thumbnailCache.put(item.id, decoded)
+    }
+    decoded
+  }
+  override suspend fun buildRichPreview(item: AnalyzedFileItem): FilePreviewData = withContext(Dispatchers.IO) {
+    val mime = resolveMimeType(item)
+    if (item.isDirectory) {
+      val childNames = runCatching {
+        item.absolutePath?.let { path ->
+          File(path).listFiles()?.take(25)?.map { f ->
+            if (f.isDirectory) "📁 ${f.name}/" else "📄 ${f.name}"
+          }
+        }.orEmpty()
+      }.getOrDefault(emptyList())
+      return@withContext FilePreviewData(
+        item = item,
+        kind = PreviewKind.DIRECTORY_INFO,
+        mimeType = "inode/directory",
+        directoryChildrenPreview = childNames
+      )
+    }
+    when {
+      item.category == FileCategory.IMAGES -> {
+        val (bmp, res) = decodeSampledImage(item, maxDimensionPx = 960)
+        FilePreviewData(
+          item = item,
+          kind = PreviewKind.IMAGE,
+          mimeType = mime,
+          previewBitmap = bmp,
+          resolution = res
+        )
+      }
+      item.category == FileCategory.VIDEOS -> {
+        val (poster, duration, res) = extractVideoFrameAndMeta(item, maxDimensionPx = 720)
+        FilePreviewData(
+          item = item,
+          kind = PreviewKind.VIDEO,
+          mimeType = mime,
+          previewBitmap = poster,
+          durationFormatted = duration,
+          resolution = res
+        )
+      }
+      item.category == FileCategory.AUDIO -> {
+        val (duration, metaLine) = extractAudioMeta(item)
+        FilePreviewData(
+          item = item,
+          kind = PreviewKind.AUDIO,
+          mimeType = mime,
+          durationFormatted = duration,
+          audioMetadataLine = metaLine
+        )
+      }
+      classifyFileUseCase.isPdfDocument(item.name) -> {
+        val (pageBmp, pagesCount) = renderPdfFirstPage(item, maxDimensionPx = 960)
+        FilePreviewData(
+          item = item,
+          kind = PreviewKind.PDF_DOCUMENT,
+          mimeType = "application/pdf",
+          previewBitmap = pageBmp,
+          pdfPageCount = pagesCount
+        )
+      }
+      item.category == FileCategory.APKS -> {
+        val installedMap = appInspectorRepository.getInstalledPackageVersions()
+        val apkMeta = item.apkMetadata ?: item.absolutePath?.let {
+          appInspectorRepository.inspectApkFile(it, installedMap)
+        }
+        val iconBmp = item.absolutePath?.let { extractApkIconBitmap(it, 192) }
+        FilePreviewData(
+          item = item,
+          kind = PreviewKind.APK_ARCHIVE,
+          mimeType = "application/vnd.android.package-archive",
+          previewBitmap = iconBmp,
+          apkMetadata = apkMeta
+        )
+      }
+      classifyFileUseCase.isTextPreviewable(item.name) -> {
+        val snippet = readBoundedUtf8Snippet(item, maxBytes = 8192, maxChars = 3200)
+        FilePreviewData(
+          item = item,
+          kind = if (snippet != null) PreviewKind.TEXT_SNIPPET else PreviewKind.GENERIC_BINARY,
+          mimeType = mime,
+          textSnippet = snippet
+        )
+      }
+      classifyFileUseCase.isZipArchive(item.name) -> {
+        val (entries, totalCount) = inspectZipEntries(item, maxListed = 25)
+        FilePreviewData(
+          item = item,
+          kind = PreviewKind.ARCHIVE_ZIP,
+          mimeType = mime,
+          archiveEntries = entries,
+          archiveTotalEntries = totalCount
+        )
+      }
+      else -> {
+        val maybeText = if (item.sizeBytes in 1L..(512L * 1024L)) {
+          readBoundedUtf8Snippet(item, maxBytes = 4096, maxChars = 2000)
+        } else {
+          null
+        }
+        FilePreviewData(
+          item = item,
+          kind = if (maybeText != null) PreviewKind.TEXT_SNIPPET else PreviewKind.GENERIC_BINARY,
+          mimeType = mime,
+          textSnippet = maybeText
+        )
+      }
+    }
+  }
+  override suspend fun computeItemSha256(item: AnalyzedFileItem): String? = withContext(Dispatchers.IO) {
+    if (item.isDirectory) return@withContext null
+    if (item.absolutePath != null) {
+      HashUtils.sha256File(File(item.absolutePath))
+    } else {
+      HashUtils.sha256Stream { openStream(item) }
+    }
+  }
+  override fun buildExternalViewIntent(item: AnalyzedFileItem): Intent? {
+    if (item.isDirectory) return null
+    val uri = runCatching {
+      when {
+        item.contentUri != null -> item.contentUri
+        item.absolutePath != null -> {
+          FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            File(item.absolutePath)
+          )
+        }
+        else -> null
+      }
+    }.getOrNull() ?: return null
+    val mime = resolveMimeType(item)
+    return Intent(Intent.ACTION_VIEW).apply {
+      setDataAndType(uri, mime)
+      addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+  }
+  private fun openStream(item: AnalyzedFileItem): InputStream? {
+    return runCatching {
+      when {
+        item.absolutePath != null -> File(item.absolutePath).inputStream()
+        item.contentUri != null -> context.contentResolver.openInputStream(item.contentUri)
+        else -> null
+      }
+    }.getOrNull()
+  }
+  private fun resolveMimeType(item: AnalyzedFileItem): String {
+    item.contentUri?.let { uri ->
+      context.contentResolver.getType(uri)?.let { return it }
+    }
+    val ext = item.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    if (ext.isNotEmpty()) {
+      MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
+    }
+    return when (item.category) {
+      FileCategory.IMAGES -> "image/*"
+      FileCategory.VIDEOS -> "video/*"
+      FileCategory.AUDIO -> "audio/*"
+      FileCategory.DOCUMENTS -> "text/plain"
+      FileCategory.APKS -> "application/vnd.android.package-archive"
+      else -> "*/*"
+    }
+  }
+  private fun decodeSampledImage(item: AnalyzedFileItem, maxDimensionPx: Int): Pair<Bitmap?, String?> {
+    return runCatching {
+      val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+      openStream(item)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+      val w = boundsOpts.outWidth
+      val h = boundsOpts.outHeight
+      if (w <= 0 || h <= 0) return null to null
+      var sampleSize = 1
+      while ((w / sampleSize) > maxDimensionPx * 2 || (h / sampleSize) > maxDimensionPx * 2) {
+        sampleSize *= 2
+      }
+      val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+      }
+      val bitmap = openStream(item)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+      bitmap to "$w × $h px"
+    }.getOrDefault(null to null)
+  }
+  private fun extractVideoFrameAndMeta(item: AnalyzedFileItem, maxDimensionPx: Int): Triple<Bitmap?, String?, String?> {
+    val retriever = MediaMetadataRetriever()
+    return try {
+      val configured = runCatching {
+        when {
+          item.absolutePath != null -> {
+            retriever.setDataSource(item.absolutePath)
+            true
+          }
+          item.contentUri != null -> {
+            retriever.setDataSource(context, item.contentUri)
+            true
+          }
+          else -> false
+        }
+      }.getOrDefault(false)
+      if (!configured) return Triple(null, null, null)
+      val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+      val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+      val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+      val res = if (w != null && h != null && w > 0 && h > 0) "$w × $h px" else null
+      val durStr = durMs?.let { FileFormatUtils.formatDuration(it) }
+      val rawFrame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+        retriever.getScaledFrameAtTime(
+          1_000_000L,
+          MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+          maxDimensionPx,
+          maxDimensionPx
+        )
+      } else {
+        retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+      }
+      Triple(rawFrame, durStr, res)
+    } catch (_: Throwable) {
+      Triple(null, null, null)
+    } finally {
+      runCatching { retriever.release() }
+    }
+  }
+  private fun extractAudioMeta(item: AnalyzedFileItem): Pair<String?, String?> {
+    val retriever = MediaMetadataRetriever()
+    return try {
+      when {
+        item.absolutePath != null -> retriever.setDataSource(item.absolutePath)
+        item.contentUri != null -> retriever.setDataSource(context, item.contentUri)
+        else -> return null to null
+      }
+      val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+      val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
+      val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
+      val metaLine = listOfNotNull(title, artist).joinToString(" • ").ifBlank { null }
+      durMs?.let { FileFormatUtils.formatDuration(it) } to metaLine
+    } catch (_: Throwable) {
+      null to null
+    } finally {
+      runCatching { retriever.release() }
+    }
+  }
+  private fun renderPdfFirstPage(item: AnalyzedFileItem, maxDimensionPx: Int): Pair<Bitmap?, Int?> {
+    return runCatching {
+      val pfd: ParcelFileDescriptor? = when {
+        item.absolutePath != null ->
+          ParcelFileDescriptor.open(File(item.absolutePath), ParcelFileDescriptor.MODE_READ_ONLY)
+        item.contentUri != null ->
+          context.contentResolver.openFileDescriptor(item.contentUri, "r")
+        else -> null
+      }
+      pfd?.use { fd ->
+        PdfRenderer(fd).use { renderer ->
+          val totalPages = renderer.pageCount
+          if (totalPages <= 0) return null to 0
+          renderer.openPage(0).use { page ->
+            val scale = (maxDimensionPx.toFloat() / maxOf(page.width, page.height).coerceAtLeast(1))
+              .coerceIn(0.5f, 2.5f)
+            val bmpW = (page.width * scale).toInt().coerceAtLeast(1)
+            val bmpH = (page.height * scale).toInt().coerceAtLeast(1)
+            val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.WHITE)
+            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            bitmap to totalPages
+          }
+        }
+      } ?: (null to null)
+    }.getOrDefault(null to null)
+  }
+  private fun extractApkIconBitmap(filePath: String, maxPx: Int): Bitmap? {
+    return runCatching {
+      val pm = context.packageManager
+      val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        pm.getPackageArchiveInfo(filePath, PackageManager.PackageInfoFlags.of(0L))
+      } else {
+        @Suppress("DEPRECATION")
+        pm.getPackageArchiveInfo(filePath, 0)
+      } ?: return null
+      val appInfo = pkgInfo.applicationInfo ?: return null
+      appInfo.sourceDir = filePath
+      appInfo.publicSourceDir = filePath
+      val drawable = pm.getApplicationIcon(appInfo)
+      drawableToBitmap(drawable, maxPx)
+    }.getOrNull()
+  }
+  private fun drawableToBitmap(drawable: Drawable, maxPx: Int): Bitmap? {
+    if (drawable is BitmapDrawable && drawable.bitmap != null) {
+      return drawable.bitmap
+    }
+    val w = drawable.intrinsicWidth.coerceIn(1, maxPx)
+    val h = drawable.intrinsicHeight.coerceIn(1, maxPx)
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    drawable.setBounds(0, 0, canvas.width, canvas.height)
+    drawable.draw(canvas)
+    return bmp
+  }
+  private fun readBoundedUtf8Snippet(
+    item: AnalyzedFileItem,
+    maxBytes: Int,
+    maxChars: Int
+  ): String? {
+    return runCatching {
+      openStream(item)?.use { input ->
+        val buffer = ByteArray(maxBytes)
+        var totalRead = 0
+        while (totalRead < maxBytes) {
+          val r = input.read(buffer, totalRead, maxBytes - totalRead)
+          if (r <= 0) break
+          totalRead += r
+        }
+        if (totalRead <= 0) return ""
+        for (i in 0 until totalRead) {
+          if (buffer[i] == 0.toByte()) return null
+        }
+        val text = String(buffer, 0, totalRead, StandardCharsets.UTF_8)
+        if (text.length > maxChars) "${text.take(maxChars)}\n…" else text
+      }
+    }.getOrNull()
+  }
+  private fun inspectZipEntries(item: AnalyzedFileItem, maxListed: Int): Pair<List<String>, Int?> {
+    return runCatching {
+      openStream(item)?.use { raw ->
+        ZipInputStream(raw).use { zis ->
+          val listed = mutableListOf<String>()
+          var count = 0
+          var entry = zis.nextEntry
+          while (entry != null && count < 5000) {
+            count++
+            if (listed.size < maxListed) {
+              val icon = if (entry.isDirectory) "📁" else "📄"
+              listed.add("$icon ${entry.name}")
+            }
+            zis.closeEntry()
+            entry = zis.nextEntry
+          }
+          listed to count
+        }
+      } ?: (emptyList<String>() to null)
+    }.getOrDefault(emptyList<String>() to null)
+  }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/domain/model/StorageModels.kt>>>
+package com.nabdh.storagecleaner.domain.model
+import android.graphics.Bitmap
+import android.graphics.drawable.Drawable
+import android.net.Uri
+import com.nabdh.storagecleaner.ui.i18n.AppLanguage
+import com.nabdh.storagecleaner.ui.i18n.BilingualText
+enum class FileCategory(
+  val titleEn: String,
+  val titleAr: String,
+  val descriptionEn: String,
+  val descriptionAr: String
+) {
+  IMAGES("Images", "الصور", "Camera photos, screenshots, and graphics", "صور الكاميرا ولقطات الشاشة والرسوميات"),
+  VIDEOS("Videos", "الفيديوهات", "Recorded clips and downloaded movies", "مقاطع الفيديو المسجلة والمحملة"),
+  AUDIO("Audio", "الصوتيات", "Music tracks, voice notes, and recordings", "الملفات الصوتية والتسجيلات والموسيقى"),
+  DOCUMENTS("Documents", "المستندات", "PDFs, Office files, text, and spreadsheets", "ملفات PDF وOffice والنصوص والجداول"),
+  APKS("App Packages (APK)", "التطبيقات (APK)", "Downloaded installer packages safe to remove after install", "حزم تثبيت التطبيقات المحملة القابلة للإزالة بعد التثبيت"),
+  TEMP("Temporary & Junk", "ملفات مؤقتة", "Logs, backup leftovers, thumbnails, and temp cache", "ملفات السجلات والنسخ الاحتياطية المؤقتة والمخلفات"),
+  OTHER("Other", "أخرى", "Compressed archives and uncategorized files", "الملفات المضغوطة والملفات غير المصنفة");
+  fun title(lang: AppLanguage): String = if (lang == AppLanguage.AR) titleAr else titleEn
+  fun description(lang: AppLanguage): String = if (lang == AppLanguage.AR) descriptionAr else descriptionEn
+}
+enum class FileSortOption(val labelEn: String, val labelAr: String) {
+  LARGEST("Largest", "الأكبر حجماً"),
+  NEWEST("Newest", "الأحدث"),
+  OLDEST("Oldest", "الأقدم"),
+  NAME_ASC("Name (A–Z)", "الاسم (أ–ي)");
+  fun label(lang: AppLanguage): String = if (lang == AppLanguage.AR) labelAr else labelEn
+}
+enum class ScanSourceMode(val labelEn: String, val labelAr: String) {
+  FULL_STORAGE("Full Shared Storage Scan", "فحص شامل لوحدة التخزين المشتركة"),
+  SAF_FOLDER("Scoped Folder Scan (SAF)", "فحص مجلد محدد عبر إطار الوصول للملفات (SAF)"),
+  MEDIA_ONLY("MediaStore Scan (Limited Access)", "فحص الوسائط فقط (وضع الصلاحيات المحدودة)"),
+  NONE("Storage permission not granted yet", "لم يتم منح صلاحية وصول بعد");
+  fun label(lang: AppLanguage): String = if (lang == AppLanguage.AR) labelAr else labelEn
+}
+enum class ApkInstallStatus(
+  val badgeEn: String,
+  val badgeAr: String,
+  val isSafeRedundant: Boolean
+) {
+  INSTALLED_SAME("Installed (Safe to Delete)", "مثبّت حالياً (آمن للحذف)", true),
+  OLDER_THAN_INSTALLED("Obsolete Older APK", "إصدار قديم مستبدل", true),
+  NEWER_UPDATE("Newer Update than Installed", "تحديث أحدث من المثبّت", false),
+  NOT_INSTALLED("Not Installed on Device", "غير مثبّت على الهاتف", false),
+  CORRUPT_ARCHIVE("Corrupted / Incomplete APK", "ملف APK تالف أو غير مكتمل", true);
+  fun badge(lang: AppLanguage): String = if (lang == AppLanguage.AR) badgeAr else badgeEn
+}
+data class ApkMetadata(
+  val appLabel: String,
+  val packageName: String,
+  val versionName: String,
+  val versionCode: Long,
+  val minSdk: Int,
+  val targetSdk: Int,
+  val installStatus: ApkInstallStatus,
+  val installedVersionName: String? = null
+)
+data class StorageOverview(
+  val totalBytes: Long = 0L,
+  val usedBytes: Long = 0L,
+  val availableBytes: Long = 0L
+) {
+  val usedFraction: Float
+    get() = if (totalBytes > 0L) (usedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
+}
+data class AnalyzedFileItem(
+  val id: String,
+  val name: String,
+  val displayPath: String,
+  val sizeBytes: Long,
+  val lastModifiedMillis: Long,
+  val category: FileCategory,
+  val absolutePath: String? = null,
+  val contentUri: Uri? = null,
+  val isSafDocument: Boolean = false,
+  val isDirectory: Boolean = false,
+  val ownerOrphanPackage: String? = null,
+  val apkMetadata: ApkMetadata? = null
+)
+data class CategorySummary(
+  val category: FileCategory,
+  val fileCount: Int,
+  val totalBytes: Long,
+  val shareOfScanned: Float
+)
+data class DuplicateGroup(
+  val sha256Hash: String,
+  val sizePerFileBytes: Long,
+  val files: List<AnalyzedFileItem>
+) {
+  val reclaimableBytes: Long
+    get() = if (files.size > 1) sizePerFileBytes * (files.size - 1) else 0L
+}
+enum class SmartClusterType(
+  val titleEn: String,
+  val titleAr: String,
+  val subtitleEn: String,
+  val subtitleAr: String,
+  val safeAutoSelectRecommended: Boolean
+) {
+  REDUNDANT_APKS(
+    "Installed & Obsolete APKs",
+    "حزم APK المثبتة والقديمة",
+    "Installer packages already installed on your phone or superseded by newer versions",
+    "ملفات تثبيت لتطبيقات مثبّتة بالفعل على هاتفك أو أقدم من الإصدار الحالي",
+    true
+  ),
+  CORPSE_AND_RESIDUALS(
+    "App Remnants & Junk Logs",
+    "بقايا التطبيقات المحذوفة والمخلفات",
+    "Leftover folders from uninstalled apps (CorpseFinder), crash logs, and aborted downloads",
+    "مجلدات يتيمة خلّفتها تطبيقات محذوفة وسجلات أخطاء وتنزيلات غير مكتملة",
+    true
+  ),
+  EMPTY_FOLDERS(
+    "Empty Clutter Folders",
+    "المجلدات الفارغة المهملة",
+    "Zero-byte empty directories left behind across shared storage",
+    "مجلدات فارغة تماماً لا تحتوي على أي ملفات وتسبب فوضى في التخزين",
+    true
+  ),
+  OLD_DOWNLOADS(
+    "Old Downloads (30+ Days)",
+    "التنزيلات القديمة (+30 يوماً)",
+    "Forgotten files sitting in your Downloads folder for over a month — preview before deleting",
+    "ملفات منسية في مجلد التنزيلات منذ أكثر من شهر — عاينها قبل الحذف",
+    false
+  ),
+  SCREENSHOTS(
+    "Screenshots Clutter",
+    "لقطات الشاشة المتراكمة",
+    "Captured screenshots in DCIM/Pictures — inspect thumbnails to clean unneeded captures",
+    "لقطات شاشة محفوظة — يمكنك معاينة مصغراتها وحذف غير المهم منها",
+    false
+  ),
+  MESSENGER_MEDIA(
+    "Chat & Social Media Heavy Files",
+    "وسائط المحادثات والنسخ المرسلة",
+    "WhatsApp, Telegram, Instagram & TikTok media folders (including duplicate Sent copies)",
+    "ملفات وسائط تطبيقات المحادثة والتواصل (بما فيها النسخ المرسلة المكررة)",
+    false
+  );
+  fun title(lang: AppLanguage): String = if (lang == AppLanguage.AR) titleAr else titleEn
+  fun subtitle(lang: AppLanguage): String = if (lang == AppLanguage.AR) subtitleAr else subtitleEn
+}
+data class SmartCleanCluster(
+  val type: SmartClusterType,
+  val items: List<AnalyzedFileItem>,
+  val totalBytes: Long
+)
+data class RawStorageScanData(
+  val overview: StorageOverview,
+  val scanMode: ScanSourceMode,
+  val scannedFolderLabel: String,
+  val files: List<AnalyzedFileItem>,
+  val emptyDirectories: List<AnalyzedFileItem>,
+  val orphanRemnantDirectories: List<AnalyzedFileItem>
+)
+data class StorageScanReport(
+  val overview: StorageOverview,
+  val scanMode: ScanSourceMode,
+  val scannedFolderLabel: String,
+  val totalScannedFiles: Int,
+  val totalScannedBytes: Long,
+  val categories: List<CategorySummary>,
+  val allFilesByCategory: Map<FileCategory, List<AnalyzedFileItem>>,
+  val largeFiles: List<AnalyzedFileItem>,
+  val duplicateGroups: List<DuplicateGroup>,
+  val emptyDirectories: List<AnalyzedFileItem>,
+  val smartClusters: List<SmartCleanCluster>
+) {
+  fun findItemById(id: String): AnalyzedFileItem? {
+    allFilesByCategory.values.forEach { list ->
+      list.firstOrNull { it.id == id }?.let { return it }
+    }
+    emptyDirectories.firstOrNull { it.id == id }?.let { return it }
+    smartClusters.forEach { cluster ->
+      cluster.items.firstOrNull { it.id == id }?.let { return it }
+    }
+    return null
+  }
+}
+data class ScanProgress(
+  val stage: BilingualText,
+  val scannedCount: Int = 0,
+  val currentItem: String = ""
+)
+data class AppCacheInfo(
+  val packageName: String,
+  val appName: String,
+  val cacheBytes: Long,
+  val dataBytes: Long,
+  val appBytes: Long,
+  val isSystemApp: Boolean,
+  val icon: Drawable? = null
+)
+data class UnusedAppInfo(
+  val packageName: String,
+  val appName: String,
+  val totalBytes: Long,
+  val appBytes: Long,
+  val dataBytes: Long,
+  val cacheBytes: Long,
+  val daysSinceLastUse: Int,
+  val neverOpenedInWindow: Boolean,
+  val icon: Drawable? = null
+)
+data class CacheAnalysisReport(
+  val ownAppCacheBytes: Long,
+  val sharedTempFilesBytes: Long,
+  val totalAppsCacheBytes: Long,
+  val appsWithCache: List<AppCacheInfo>,
+  val unusedApps: List<UnusedAppInfo>,
+  val allScannedAppsCount: Int,
+  val usageAccessGranted: Boolean
+)
+enum class PreviewKind {
+  IMAGE,
+  VIDEO,
+  AUDIO,
+  PDF_DOCUMENT,
+  TEXT_SNIPPET,
+  ARCHIVE_ZIP,
+  APK_ARCHIVE,
+  DIRECTORY_INFO,
+  GENERIC_BINARY
+}
+data class FilePreviewData(
+  val item: AnalyzedFileItem,
+  val kind: PreviewKind,
+  val mimeType: String,
+  val previewBitmap: Bitmap? = null,
+  val resolution: String? = null,
+  val durationFormatted: String? = null,
+  val audioMetadataLine: String? = null,
+  val pdfPageCount: Int? = null,
+  val textSnippet: String? = null,
+  val archiveEntries: List<String> = emptyList(),
+  val archiveTotalEntries: Int? = null,
+  val directoryChildrenPreview: List<String> = emptyList(),
+  val apkMetadata: ApkMetadata? = null,
+  val sha256Hash: String? = null
+)
+enum class DeleteActionType {
+  SELECTED_FILES,
+  DIRECT_CACHE_AND_TEMP
+}
+data class PendingDeleteSummary(
+  val actionType: DeleteActionType,
+  val title: BilingualText,
+  val itemsToDelete: List<AnalyzedFileItem>,
+  val skippedProtectedCount: Int = 0,
+  val extraCacheBytes: Long = 0L,
+  val warningMessage: BilingualText? = null
+) {
+  val totalCount: Int
+    get() = itemsToDelete.size + if (extraCacheBytes > 0L) 1 else 0
+  val expectedReclaimedBytes: Long
+    get() = itemsToDelete.sumOf { it.sizeBytes } + extraCacheBytes
+}
+data class DeleteResult(
+  val deletedCount: Int,
+  val freedBytes: Long,
+  val failedCount: Int
+)
+data class CleaningHistoryStats(
+  val lifetimeFreedBytes: Long = 0L,
+  val lifetimeCleanedItems: Int = 0,
+  val totalSessionsCount: Int = 0
+)
+data class AppPermissionsStatus(
+  val hasFullFileAccess: Boolean = false,
+  val hasMediaAccess: Boolean = false,
+  val hasSafTreeAccess: Boolean = false,
+  val safTreeLabel: String? = null,
+  val hasUsageStatsAccess: Boolean = false,
+  val sdkInt: Int = android.os.Build.VERSION.SDK_INT
+)
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/data/repository/PreferencesRepositoryImpl.kt>>>
+package com.nabdh.storagecleaner.data.repository
+import android.content.Context
+import com.nabdh.storagecleaner.domain.model.*
+import com.nabdh.storagecleaner.domain.repository.*
+import com.nabdh.storagecleaner.ui.i18n.AppLanguage
+class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
+  private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+  override fun getSavedLanguage(): AppLanguage {
+    return AppLanguage.fromCodeOrSystem(prefs.getString(KEY_LANGUAGE, null))
+  }
+  override fun saveLanguage(language: AppLanguage) {
+    prefs.edit().putString(KEY_LANGUAGE, language.code).apply()
+  }
+  override fun getProtectedPaths(): Set<String> {
+    return prefs.getStringSet(KEY_PROTECTED_PATHS, emptySet())?.toSet() ?: emptySet()
+  }
+  override fun toggleProtectedPath(pathKey: String): Set<String> {
+    val updated = getProtectedPaths().toMutableSet()
+    if (!updated.add(pathKey)) {
+      updated.remove(pathKey)
+    }
+    prefs.edit().putStringSet(KEY_PROTECTED_PATHS, updated).apply()
+    return updated
+  }
+  override fun removeProtectedPath(pathKey: String): Set<String> {
+    val updated = getProtectedPaths().toMutableSet()
+    updated.remove(pathKey)
+    prefs.edit().putStringSet(KEY_PROTECTED_PATHS, updated).apply()
+    return updated
+  }
+  override fun getCleaningHistory(): CleaningHistoryStats {
+    return CleaningHistoryStats(
+      lifetimeFreedBytes = prefs.getLong(KEY_LIFETIME_FREED_BYTES, 0L),
+      lifetimeCleanedItems = prefs.getInt(KEY_LIFETIME_CLEANED_ITEMS, 0),
+      totalSessionsCount = prefs.getInt(KEY_CLEANING_SESSIONS, 0)
+    )
+  }
+  override fun recordCleanedSession(freedBytes: Long, cleanedCount: Int): CleaningHistoryStats {
+    if (cleanedCount <= 0 && freedBytes <= 0L) return getCleaningHistory()
+    val current = getCleaningHistory()
+    val next = CleaningHistoryStats(
+      lifetimeFreedBytes = current.lifetimeFreedBytes + freedBytes.coerceAtLeast(0L),
+      lifetimeCleanedItems = current.lifetimeCleanedItems + cleanedCount.coerceAtLeast(0),
+      totalSessionsCount = current.totalSessionsCount + 1
+    )
+    prefs.edit()
+      .putLong(KEY_LIFETIME_FREED_BYTES, next.lifetimeFreedBytes)
+      .putInt(KEY_LIFETIME_CLEANED_ITEMS, next.lifetimeCleanedItems)
+      .putInt(KEY_CLEANING_SESSIONS, next.totalSessionsCount)
+      .apply()
+    return next
+  }
+  companion object {
+    private const val PREFS_NAME = "nabdh_cleaner_prefs"
+    private const val KEY_LANGUAGE = "app_language"
+    private const val KEY_PROTECTED_PATHS = "protected_paths_v2"
+    private const val KEY_LIFETIME_FREED_BYTES = "lifetime_freed_bytes"
+    private const val KEY_LIFETIME_CLEANED_ITEMS = "lifetime_cleaned_items"
+    private const val KEY_CLEANING_SESSIONS = "cleaning_sessions_count"
+  }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/domain/usecase/SortAndFilterFilesUseCase.kt>>>
+package com.nabdh.storagecleaner.domain.usecase
+import com.nabdh.storagecleaner.domain.model.*
+import java.util.Locale
+class SortAndFilterFilesUseCase {
+  fun execute(
+    items: List<AnalyzedFileItem>,
+    searchQuery: String,
+    sortOption: FileSortOption
+  ): List<AnalyzedFileItem> {
+    val trimmed = searchQuery.trim().lowercase(Locale.ROOT)
+    val filtered = if (trimmed.isEmpty()) {
+      items
+    } else {
+      items.filter { item ->
+        item.name.lowercase(Locale.ROOT).contains(trimmed) ||
+          item.displayPath.lowercase(Locale.ROOT).contains(trimmed)
+      }
+    }
+    return when (sortOption) {
+      FileSortOption.LARGEST -> filtered.sortedByDescending { it.sizeBytes }
+      FileSortOption.NEWEST -> filtered.sortedByDescending { it.lastModifiedMillis }
+      FileSortOption.OLDEST -> filtered.sortedBy {
+        if (it.lastModifiedMillis > 0L) it.lastModifiedMillis else Long.MAX_VALUE
+      }
+      FileSortOption.NAME_ASC -> filtered.sortedBy { it.name.lowercase(Locale.ROOT) }
+    }
+  }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/domain/repository/FilePreviewRepository.kt>>>
+package com.nabdh.storagecleaner.domain.repository
+import android.content.Intent
+import android.graphics.Bitmap
+import com.nabdh.storagecleaner.domain.model.*
+interface FilePreviewRepository {
+  fun getCachedThumbnail(itemId: String): Bitmap?
+  suspend fun loadThumbnail(item: AnalyzedFileItem, maxDimensionPx: Int = 144): Bitmap?
+  suspend fun buildRichPreview(item: AnalyzedFileItem): FilePreviewData
+  suspend fun computeItemSha256(item: AnalyzedFileItem): String?
+  fun buildExternalViewIntent(item: AnalyzedFileItem): Intent?
+}
+<<<END_FILE>>>
