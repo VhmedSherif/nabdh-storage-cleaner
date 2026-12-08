@@ -1,0 +1,492 @@
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/ui/widget/NabdhWidgetController.kt>>>
+package com.nabdh.storagecleaner.ui.widget
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.view.View
+import android.widget.RemoteViews
+import android.widget.Toast
+import com.nabdh.storagecleaner.MainActivity
+import com.nabdh.storagecleaner.NabdhApplication
+import com.nabdh.storagecleaner.R
+import com.nabdh.storagecleaner.di.AppContainer
+import com.nabdh.storagecleaner.ui.i18n.AppLanguage
+import com.nabdh.storagecleaner.util.FileFormatUtils
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+object NabdhWidgetController {
+  const val ACTION_WIDGET_BOOST = "com.nabdh.storagecleaner.ACTION_WIDGET_BOOST"
+  private fun resolveContainer(context: Context): AppContainer {
+    val app = context.applicationContext
+    return (app as? NabdhApplication)?.container ?: AppContainer(app)
+  }
+  fun handleBoostBroadcast(context: Context, pendingResult: BroadcastReceiver.PendingResult) {
+    val appContext = context.applicationContext
+    refreshAllWidgets(appContext, isBoosting = true)
+    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+      try {
+        val container = resolveContainer(appContext)
+        val lang = container.preferencesRepository.getSavedLanguage()
+        val report = container.boostDeviceUseCase.execute()
+        val badgeText = container.boostDeviceUseCase.formatBoostBadge(report).get(lang)
+        refreshAllWidgets(appContext, isBoosting = false)
+        withContext(Dispatchers.Main) {
+          val prefix = if (lang == AppLanguage.AR) "⚡ نبض التخزين: " else "⚡ Nabdh Booster: "
+          Toast.makeText(appContext, "$prefix$badgeText", Toast.LENGTH_LONG).show()
+        }
+      } catch (_: Throwable) {
+        refreshAllWidgets(appContext, isBoosting = false)
+      } finally {
+        runCatching { pendingResult.finish() }
+      }
+    }
+  }
+  fun refreshAllWidgets(context: Context, isBoosting: Boolean = false) {
+    runCatching {
+      val appContext = context.applicationContext
+      val manager = AppWidgetManager.getInstance(appContext)
+      val dashboardComponent = ComponentName(appContext, NabdhBoostWidgetProvider::class.java)
+      val dashboardIds = manager.getAppWidgetIds(dashboardComponent)
+      if (dashboardIds.isNotEmpty()) {
+        val views = buildDashboardRemoteViews(appContext, isBoosting)
+        for (id in dashboardIds) {
+          manager.updateAppWidget(id, views)
+        }
+      }
+      val compactComponent = ComponentName(appContext, NabdhCompactBoostWidgetProvider::class.java)
+      val compactIds = manager.getAppWidgetIds(compactComponent)
+      if (compactIds.isNotEmpty()) {
+        val views = buildCompactRemoteViews(appContext, isBoosting)
+        for (id in compactIds) {
+          manager.updateAppWidget(id, views)
+        }
+      }
+    }
+  }
+  fun buildDashboardRemoteViews(context: Context, isBoosting: Boolean): RemoteViews {
+    val container = resolveContainer(context)
+    val lang = container.preferencesRepository.getSavedLanguage()
+    val isAr = lang == AppLanguage.AR
+    val ram = container.deviceBoosterRepository.readRamStatus()
+    val storage = container.storageRepository.readStorageOverview()
+    val lastBadge = container.preferencesRepository.getLastBoostBadge()?.get(lang)
+    val views = RemoteViews(context.packageName, R.layout.widget_nabdh_boost_dashboard)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
+      views.setInt(
+        R.id.widget_root,
+        "setLayoutDirection",
+        if (isAr) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+      )
+    }
+    val titleText = if (isAr) "نبض التخزين • مسرّع الهاتف" else "Nabdh Cleaner • Turbo Booster"
+    val defaultHint = if (isAr) "اضغط «تسريع» لتفريغ الرام والكاش" else "Tap Boost to free RAM & temp cache"
+    val boostingStatus = if (isAr) "⚡ جارٍ إيقاف عمليات الخلفية وتفريغ الكاش..." else "⚡ Freeing background RAM & temp cache..."
+    val btnLabel = when {
+      isBoosting && isAr -> "جارٍ التسريع..."
+      isBoosting -> "Boosting..."
+      isAr -> "تسريع الآن"
+      else -> "Boost Now"
+    }
+    views.setTextViewText(R.id.widget_title, titleText)
+    views.setTextViewText(
+      R.id.widget_status_line,
+      if (isBoosting) boostingStatus else (lastBadge ?: defaultHint)
+    )
+    views.setTextViewText(R.id.widget_btn_boost_text, btnLabel)
+    views.setViewVisibility(R.id.widget_boost_icon, if (isBoosting) View.GONE else View.VISIBLE)
+    views.setViewVisibility(R.id.widget_boost_spinner, if (isBoosting) View.VISIBLE else View.GONE)
+    val ramPct = ram.usedPercent
+    val ramAvailStr = FileFormatUtils.formatSize(ram.availableRamBytes, lang)
+    val ramTotalStr = FileFormatUtils.formatSize(ram.totalRamBytes, lang)
+    views.setTextViewText(R.id.widget_ram_label, if (isAr) "الرام (RAM)" else "RAM Memory")
+    views.setTextViewText(R.id.widget_ram_percent, "$ramPct%")
+    views.setProgressBar(R.id.widget_ram_progress, 100, ramPct, false)
+    views.setTextViewText(
+      R.id.widget_ram_detail,
+      if (isAr) "متاح: $ramAvailStr من $ramTotalStr" else "Free: $ramAvailStr / $ramTotalStr"
+    )
+    val storagePct = (storage.usedFraction * 100f).toInt().coerceIn(0, 100)
+    val storageAvailStr = FileFormatUtils.formatSize(storage.availableBytes, lang)
+    views.setTextViewText(R.id.widget_storage_label, if (isAr) "التخزين" else "Storage")
+    views.setTextViewText(R.id.widget_storage_percent, "$storagePct%")
+    views.setProgressBar(R.id.widget_storage_progress, 100, storagePct, false)
+    views.setTextViewText(
+      R.id.widget_storage_detail,
+      if (isAr) "متاح: $storageAvailStr" else "Free: $storageAvailStr"
+    )
+    val boostPendingIntent = buildBoostBroadcastPendingIntent(context, NabdhBoostWidgetProvider::class.java, 101)
+    val openAppPendingIntent = buildOpenAppPendingIntent(context, 102)
+    views.setOnClickPendingIntent(R.id.widget_btn_boost, boostPendingIntent)
+    views.setOnClickPendingIntent(R.id.widget_header_open_app, openAppPendingIntent)
+    views.setOnClickPendingIntent(R.id.widget_ram_box, boostPendingIntent)
+    views.setOnClickPendingIntent(R.id.widget_storage_box, openAppPendingIntent)
+    return views
+  }
+  fun buildCompactRemoteViews(context: Context, isBoosting: Boolean): RemoteViews {
+    val container = resolveContainer(context)
+    val lang = container.preferencesRepository.getSavedLanguage()
+    val isAr = lang == AppLanguage.AR
+    val ram = container.deviceBoosterRepository.readRamStatus()
+    val ramPct = ram.usedPercent
+    val ramAvailStr = FileFormatUtils.formatSize(ram.availableRamBytes, lang)
+    val views = RemoteViews(context.packageName, R.layout.widget_nabdh_boost_compact)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
+      views.setInt(
+        R.id.widget_compact_root,
+        "setLayoutDirection",
+        if (isAr) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+      )
+    }
+    val title = when {
+      isBoosting && isAr -> "جارٍ التسريع..."
+      isBoosting -> "Boosting..."
+      isAr -> "⚡ تسريع الهاتف"
+      else -> "⚡ Turbo Boost"
+    }
+    val subtitle = when {
+      isBoosting && isAr -> "تفريغ الرام والكاش"
+      isBoosting -> "Freeing RAM & cache"
+      isAr -> "رام $ramPct% • متاح $ramAvailStr"
+      else -> "RAM $ramPct% • $ramAvailStr free"
+    }
+    views.setTextViewText(R.id.widget_compact_title, title)
+    views.setTextViewText(R.id.widget_compact_subtitle, subtitle)
+    views.setViewVisibility(R.id.widget_compact_icon, if (isBoosting) View.GONE else View.VISIBLE)
+    views.setViewVisibility(R.id.widget_compact_spinner, if (isBoosting) View.VISIBLE else View.GONE)
+    val boostPendingIntent = buildBoostBroadcastPendingIntent(context, NabdhCompactBoostWidgetProvider::class.java, 201)
+    views.setOnClickPendingIntent(R.id.widget_compact_root, boostPendingIntent)
+    return views
+  }
+  fun requestPinWidgetToHomeScreen(context: Context, compact: Boolean): Boolean {
+    return runCatching {
+      val manager = AppWidgetManager.getInstance(context)
+      if (!manager.isRequestPinAppWidgetSupported) return false
+      val provider = if (compact) {
+        ComponentName(context, NabdhCompactBoostWidgetProvider::class.java)
+      } else {
+        ComponentName(context, NabdhBoostWidgetProvider::class.java)
+      }
+      manager.requestPinAppWidget(provider, null, null)
+    }.getOrDefault(false)
+  }
+  private fun buildBoostBroadcastPendingIntent(
+    context: Context,
+    receiverClass: Class<*>,
+    requestCode: Int
+  ): PendingIntent {
+    val intent = Intent(context, receiverClass).apply {
+      action = ACTION_WIDGET_BOOST
+    }
+    val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    return PendingIntent.getBroadcast(context, requestCode, intent, flags)
+  }
+  private fun buildOpenAppPendingIntent(context: Context, requestCode: Int): PendingIntent {
+    val intent = Intent(context, MainActivity::class.java).apply {
+      flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    }
+    val pFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    return PendingIntent.getActivity(context, requestCode, intent, pFlags)
+  }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/MainActivity.kt>>>
+package com.nabdh.storagecleaner
+import android.os.Build
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.runtime.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.nabdh.storagecleaner.ui.i18n.stringsFor
+import com.nabdh.storagecleaner.ui.screens.MainAppScaffold
+import com.nabdh.storagecleaner.ui.theme.NabdhStorageCleanerTheme
+import com.nabdh.storagecleaner.ui.viewmodel.MainViewModel
+import com.nabdh.storagecleaner.ui.widget.NabdhWidgetController
+import com.nabdh.storagecleaner.util.PermissionHelper
+class MainActivity : ComponentActivity() {
+  private val viewModel: MainViewModel by viewModels {
+    MainViewModel.provideFactory((application as NabdhApplication).container)
+  }
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    enableEdgeToEdge()
+    setContent {
+      val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+      LaunchedEffect(
+        uiState.language,
+        uiState.ramStatus,
+        uiState.storageOverview,
+        uiState.lastBoostBadge
+      ) {
+        NabdhWidgetController.refreshAllWidgets(this@MainActivity, isBoosting = uiState.isBoostingDevice)
+      }
+      NabdhStorageCleanerTheme(language = uiState.language) {
+        val strings = stringsFor(uiState.language)
+        val lifecycleOwner = LocalLifecycleOwner.current
+        val runtimePermissionsLauncher = rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.RequestMultiplePermissions()
+        ) { resultMap ->
+          viewModel.onRuntimePermissionResult(resultMap)
+        }
+        val settingsActivityLauncher = rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.StartActivityForResult()
+        ) {
+          viewModel.refreshPermissionsAndData()
+        }
+        val safTreeLauncher = rememberLauncherForActivityResult(
+          contract = ActivityResultContracts.OpenDocumentTree()
+        ) { treeUri ->
+          viewModel.onSafFolderSelected(treeUri)
+        }
+        DisposableEffect(lifecycleOwner) {
+          val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+              viewModel.refreshPermissionsAndData()
+              NabdhWidgetController.refreshAllWidgets(this@MainActivity)
+            }
+          }
+          lifecycleOwner.lifecycle.addObserver(observer)
+          onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+        MainAppScaffold(
+          uiState = uiState,
+          sortAndFilterUseCase = viewModel.sortAndFilterFilesUseCase,
+          isItemProtected = { viewModel.isItemProtected(it) },
+          getCachedThumbnail = { viewModel.getCachedThumbnail(it) },
+          loadThumbnail = { viewModel.loadThumbnail(it) },
+          onToggleLanguage = { viewModel.toggleLanguage() },
+          onSearchChange = { viewModel.setSearchQuery(it) },
+          onSortChange = { viewModel.setSortOption(it) },
+          onRunQuickBoost = { viewModel.runQuickDeviceBoost() },
+          onPinCompactWidget = {
+            val ok = NabdhWidgetController.requestPinWidgetToHomeScreen(this, compact = true)
+            val msg = if (ok) strings.widgetPinRequestedToast else strings.widgetPinManualFallbackToast
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+          },
+          onPinDashboardWidget = {
+            val ok = NabdhWidgetController.requestPinWidgetToHomeScreen(this, compact = false)
+            val msg = if (ok) strings.widgetPinRequestedToast else strings.widgetPinManualFallbackToast
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+          },
+          onPreviewItem = { viewModel.openFilePreview(it) },
+          onClosePreview = { viewModel.closeFilePreview() },
+          onComputePreviewSha256 = { viewModel.computePreviewSha256() },
+          onOpenPreviewExternally = { item ->
+            val intent = viewModel.buildExternalViewIntent(item)
+            if (intent == null) {
+              Toast.makeText(this, strings.openExternalFailedToast, Toast.LENGTH_SHORT).show()
+            } else {
+              runCatching { startActivity(intent) }.onFailure {
+                Toast.makeText(this, strings.openExternalFailedToast, Toast.LENGTH_SHORT).show()
+              }
+            }
+          },
+          onToggleProtectItem = { viewModel.toggleItemProtection(it) },
+          onRemoveProtectedPath = { viewModel.removeProtectedPath(it) },
+          onRequestFullStoragePermission = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+              runCatching {
+                settingsActivityLauncher.launch(
+                  PermissionHelper.buildAllFilesAccessIntent(this)
+                )
+              }.onFailure {
+                settingsActivityLauncher.launch(
+                  PermissionHelper.buildFallbackAllFilesAccessIntent()
+                )
+              }
+            } else {
+              runtimePermissionsLauncher.launch(
+                PermissionHelper.runtimeStoragePermissionsForCurrentSdk()
+              )
+            }
+          },
+          onRequestRuntimeMediaPermission = {
+            runtimePermissionsLauncher.launch(
+              PermissionHelper.runtimeStoragePermissionsForCurrentSdk()
+            )
+          },
+          onRequestSafFolder = {
+            safTreeLauncher.launch(null)
+          },
+          onRequestUsagePermission = {
+            runCatching {
+              settingsActivityLauncher.launch(
+                PermissionHelper.buildUsageAccessSettingsIntent(this)
+              )
+            }.onFailure {
+              settingsActivityLauncher.launch(
+                PermissionHelper.buildFallbackUsageAccessSettingsIntent()
+              )
+            }
+          },
+          onStartStorageScan = { viewModel.startStorageAnalysis() },
+          onRefreshCache = { viewModel.refreshCacheAnalysis() },
+          onSelectCategory = { viewModel.selectCategoryForInspection(it) },
+          onThresholdChange = { viewModel.setLargeFileThresholdMb(it) },
+          onToggleFileSelection = { viewModel.toggleFileSelection(it) },
+          onClearSelection = { viewModel.clearSelection() },
+          onSelectSmartCluster = { viewModel.selectSmartCluster(it) },
+          onAutoSelectSafeSmartRecommendations = { viewModel.autoSelectAllSafeSmartRecommendations() },
+          onAutoSelectDuplicates = { viewModel.autoSelectDuplicateExtras() },
+          onRequestDeleteSelected = { viewModel.requestDeleteSelectedFiles() },
+          onRemoveItemFromPendingDelete = { viewModel.removeSingleItemFromPendingDelete(it) },
+          onRequestCleanDirectCache = { viewModel.requestCleanDirectCacheAndTemp() },
+          onLaunchSystemClearAllCache = {
+            runCatching {
+              settingsActivityLauncher.launch(
+                viewModel.buildSystemClearAllCacheIntent()
+              )
+            }.onFailure {
+              Toast.makeText(
+                this,
+                strings.clearAllSystemFailedToast,
+                Toast.LENGTH_LONG
+              ).show()
+            }
+          },
+          onOpenSingleAppSettings = { pkg ->
+            Toast.makeText(
+              this,
+              strings.openAppCacheGuideToast,
+              Toast.LENGTH_LONG
+            ).show()
+            runCatching {
+              startActivity(PermissionHelper.buildAppSettingsIntent(pkg))
+            }
+          },
+          onUninstallUnusedApp = { pkg ->
+            runCatching {
+              settingsActivityLauncher.launch(
+                PermissionHelper.buildUninstallAppIntent(pkg)
+              )
+            }
+          },
+          onToggleHideSystemApps = { viewModel.setHideSystemAppsInCache(it) },
+          onConfirmDeletion = { viewModel.confirmPendingDeletion() },
+          onDismissDeletion = { viewModel.dismissDeleteConfirmation() },
+          onDismissBanners = { viewModel.dismissBannerMessages() }
+        )
+      }
+    }
+  }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/domain/usecase/BoostDeviceUseCase.kt>>>
+package com.nabdh.storagecleaner.domain.usecase
+import com.nabdh.storagecleaner.domain.model.BoostReport
+import com.nabdh.storagecleaner.domain.repository.DeviceBoosterRepository
+import com.nabdh.storagecleaner.domain.repository.PreferencesRepository
+import com.nabdh.storagecleaner.ui.i18n.AppLanguage
+import com.nabdh.storagecleaner.ui.i18n.BilingualText
+import com.nabdh.storagecleaner.util.FileFormatUtils
+class BoostDeviceUseCase(
+  private val deviceBoosterRepository: DeviceBoosterRepository,
+  private val preferencesRepository: PreferencesRepository
+) {
+  suspend fun execute(): BoostReport {
+    val protectedPaths = preferencesRepository.getProtectedPaths()
+    val report = deviceBoosterRepository.performQuickBoost(protectedPaths)
+    if (report.cacheAndTempFreedBytes > 0L || report.cleanedTempCount > 0) {
+      preferencesRepository.recordCleanedSession(
+        freedBytes = report.cacheAndTempFreedBytes,
+        cleanedCount = report.cleanedTempCount.coerceAtLeast(1)
+      )
+    }
+    val badge = formatBoostBadge(report)
+    preferencesRepository.saveLastBoostBadge(badge)
+    return report
+  }
+  fun formatBoostBadge(report: BoostReport): BilingualText {
+    val totalReclaimed = report.ramFreedBytes + report.cacheAndTempFreedBytes
+    return if (totalReclaimed > 0L || report.stoppedBackgroundPackagesCount > 0) {
+      val ramEn = FileFormatUtils.formatSize(report.ramFreedBytes, AppLanguage.EN)
+      val ramAr = FileFormatUtils.formatSize(report.ramFreedBytes, AppLanguage.AR)
+      val cachePartEn = if (report.cacheAndTempFreedBytes > 0L) {
+        " + ${FileFormatUtils.formatSize(report.cacheAndTempFreedBytes, AppLanguage.EN)} cache"
+      } else {
+        ""
+      }
+      val cachePartAr = if (report.cacheAndTempFreedBytes > 0L) {
+        " + ${FileFormatUtils.formatSize(report.cacheAndTempFreedBytes, AppLanguage.AR)} كاش"
+      } else {
+        ""
+      }
+      val en = if (report.ramFreedBytes > 0L) {
+        "✓ Freed $ramEn RAM$cachePartEn (${report.stoppedBackgroundPackagesCount} bg apps)"
+      } else {
+        "✓ Optimized ${report.stoppedBackgroundPackagesCount} bg apps$cachePartEn"
+      }
+      val ar = if (report.ramFreedBytes > 0L) {
+        "✓ تحرير $ramAr رام$cachePartAr (${report.stoppedBackgroundPackagesCount} بالخلفية)"
+      } else {
+        "✓ تحسين ${report.stoppedBackgroundPackagesCount} تطبيق بالخلفية$cachePartAr"
+      }
+      BilingualText(en = en, ar = ar)
+    } else {
+      BilingualText(
+        en = "✓ Device is already running at peak speed!",
+        ar = "✓ الهاتف يعمل بأفضل سرعة وأداء بالفعل!"
+      )
+    }
+  }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/ui/widget/NabdhCompactBoostWidgetProvider.kt>>>
+package com.nabdh.storagecleaner.ui.widget
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.Context
+import android.content.Intent
+class NabdhCompactBoostWidgetProvider : AppWidgetProvider() {
+  override fun onUpdate(
+    context: Context,
+    appWidgetManager: AppWidgetManager,
+    appWidgetIds: IntArray
+  ) {
+    val views = NabdhWidgetController.buildCompactRemoteViews(context, isBoosting = false)
+    for (widgetId in appWidgetIds) {
+      appWidgetManager.updateAppWidget(widgetId, views)
+    }
+  }
+  override fun onReceive(context, intent: Intent) {
+    if (intent.action == NabdhWidgetController.ACTION_WIDGET_BOOST) {
+      val pendingResult = goAsync()
+      NabdhWidgetController.handleBoostBroadcast(context, pendingResult)
+      return
+    }
+    super.onReceive(context, intent)
+  }
+}
+<<<END_FILE>>>
+<<<FILE: app/src/main/java/com/nabdh/storagecleaner/domain/repository/PreferencesRepository.kt>>>
+package com.nabdh.storagecleaner.domain.repository
+import com.nabdh.storagecleaner.domain.model.CleaningHistoryStats
+import com.nabdh.storagecleaner.ui.i18n.AppLanguage
+import com.nabdh.storagecleaner.ui.i18n.BilingualText
+interface PreferencesRepository {
+  fun getSavedLanguage(): AppLanguage
+  fun saveLanguage(language: AppLanguage)
+  fun getProtectedPaths(): Set<String>
+  fun toggleProtectedPath(pathKey: String): Set<String>
+  fun removeProtectedPath(pathKey: String): Set<String>
+  fun getCleaningHistory(): CleaningHistoryStats
+  fun recordCleanedSession(freedBytes: Long, cleanedCount: Int): CleaningHistoryStats
+  fun getLastBoostBadge(): BilingualText?
+  fun saveLastBoostBadge(badge: BilingualText)
+}
+<<<END_FILE>>>
