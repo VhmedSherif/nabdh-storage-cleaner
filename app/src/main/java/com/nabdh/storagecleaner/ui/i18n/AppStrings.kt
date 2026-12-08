@@ -1,9 +1,7 @@
 package com.nabdh.storagecleaner.ui.i18n
-
 import androidx.compose.runtime.*
 import androidx.compose.ui.unit.LayoutDirection
 import java.util.Locale
-
 enum class AppLanguage(
   val code: String,
   val badgeLabel: String,
@@ -12,9 +10,7 @@ enum class AppLanguage(
 ) {
   EN("en", "EN", "عربي", LayoutDirection.Ltr),
   AR("ar", "AR", "EN", LayoutDirection.Rtl);
-
   fun toggled(): AppLanguage = if (this == EN) AR else EN
-
   companion object {
     fun fromCodeOrSystem(savedCode: String?): AppLanguage {
       return when (savedCode?.lowercase(Locale.ROOT)) {
@@ -25,14 +21,12 @@ enum class AppLanguage(
     }
   }
 }
-
 data class BilingualText(
   val en: String,
   val ar: String
 ) {
   fun get(lang: AppLanguage): String = if (lang == AppLanguage.AR) ar else en
 }
-
 data class AppStrings(
   val language: AppLanguage,
   val appTitle: String,
@@ -51,6 +45,16 @@ data class AppStrings(
   val freeSpaceLabel: String,
   val totalSpaceLabel: String,
   val lifetimeSavedTitle: String,
+  // Turbo Booster & Home Screen Widget Card
+  val boosterCardTitle: String,
+  val boosterCardDesc: String,
+  val boostNowBtn: String,
+  val boostingNowBtn: String,
+  val pinCompactWidgetBtn: String,
+  val pinDashboardWidgetBtn: String,
+  val widgetPinRequestedToast: String,
+  val widgetPinManualFallbackToast: String,
+  // Search & Scan
   val searchFilesPlaceholder: String,
   val clearSearchTooltip: String,
   val readyToScan: String,
@@ -170,95 +174,86 @@ data class AppStrings(
   val clearAllSystemFailedToast: String,
   val openAppCacheGuideToast: String
 ) {
+  fun ramTelemetryLine(usedPercent: Int, freeRamFormatted: String, totalRamFormatted: String): String =
+    if (language == AppLanguage.AR) {
+      "الرام (RAM): مستخدم $usedPercent% • المتاح $freeRamFormatted من $totalRamFormatted"
+    } else {
+      "RAM Memory: $usedPercent% used • $freeRamFormatted free of $totalRamFormatted"
+    }
   fun lifetimeSavedSubtitle(itemsCount: Int, sessionsCount: Int): String =
     if (language == AppLanguage.AR) {
       "تم تنظيف $itemsCount عنصر عبر $sessionsCount عملية تنظيف آمنة"
     } else {
       "$itemsCount items cleaned across $sessionsCount safe sessions"
     }
-
   fun categoryHeader(count: Int, sizeFormatted: String): String =
     if (language == AppLanguage.AR) {
       "تحليل الفئات ($count ملف • $sizeFormatted)"
     } else {
       "Category Breakdown ($count files • $sizeFormatted)"
     }
-
   fun categoryFilesHeader(catTitle: String, count: Int): String =
     if (language == AppLanguage.AR) {
       "ملفات فئة $catTitle ($count)"
     } else {
       "$catTitle Files ($count)"
     }
-
   fun fileCountWithDesc(count: Int, desc: String): String =
     if (language == AppLanguage.AR) "$count عنصر • $desc" else "$count items • $desc"
-
   fun filterChipMb(mb: Int): String =
     if (language == AppLanguage.AR) "> $mb م.ب" else "> $mb MB"
-
   fun noLargeFilesAbove(mb: Int): String =
     if (language == AppLanguage.AR) {
       "لا توجد ملفات يتجاوز حجمها $mb م.ب في نطاق الفحص الحالي."
     } else {
       "No files larger than $mb MB found in the current scan scope."
     }
-
   fun duplicateSummaryHeader(groupsCount: Int, reclaimableFormatted: String): String =
     if (language == AppLanguage.AR) {
       "تم العثور على $groupsCount مجموعة مكررة • قابلة للاستعادة: $reclaimableFormatted"
     } else {
       "Found $groupsCount duplicate groups • Reclaimable: $reclaimableFormatted"
     }
-
   fun duplicateGroupHeader(copiesCount: Int, shortHash: String): String =
     if (language == AppLanguage.AR) {
       "$copiesCount نسخ متطابقة • SHA-256: $shortHash…"
     } else {
       "$copiesCount identical copies • SHA-256: $shortHash…"
     }
-
   fun saveAmountBadge(sizeFormatted: String): String =
     if (language == AppLanguage.AR) "توفير $sizeFormatted" else "Save $sizeFormatted"
-
   fun directCleanableSubtitle(sizeFormatted: String): String =
     if (language == AppLanguage.AR) {
       "قابلة للتنظيف المباشر الفوري (كاش التطبيق + الملفات المؤقتة المشتركة): $sizeFormatted"
     } else {
       "Instantly cleanable (own cache + shared temp files): $sizeFormatted"
     }
-
   fun topCacheAppsHeader(count: Int): String =
     if (language == AppLanguage.AR) {
       "التطبيقات الأعلى استهلاكاً للكاش ($count)"
     } else {
       "Top Cache-Consuming Apps ($count)"
     }
-
   fun noAppsWithCacheMsg(scannedCount: Int): String =
     if (language == AppLanguage.AR) {
       "لا توجد تطبيقات تحتوي على كاش مؤقت ملحوظ حالياً (تم فحص $scannedCount تطبيق)."
     } else {
       "No apps with significant cached data right now ($scannedCount apps inspected)."
     }
-
   fun appCacheLine(cacheSize: String, appSize: String): String =
     if (language == AppLanguage.AR) {
       "كاش مؤقت: $cacheSize • التطبيق: $appSize"
     } else {
       "Cache: $cacheSize • App: $appSize"
     }
-
   fun unusedAppStatsLine(days: Int, totalSize: String, dataSize: String): String =
     if (language == AppLanguage.AR) {
       "غير مستخدم منذ $days يوماً • الإجمالي: $totalSize (بيانات: $dataSize)"
     } else {
       "Unused for $days days • Total: $totalSize (Data: $dataSize)"
     }
-
   fun orphanPackageBadge(pkg: String): String =
     if (language == AppLanguage.AR) "بقايا حزمة محذوفة: $pkg" else "Uninstalled remnant: $pkg"
-
   fun apkVersionLine(pkg: String, verName: String, installedVer: String?): String =
     if (language == AppLanguage.AR) {
       val instPart = if (installedVer != null) " • المثبّت حالياً: v$installedVer" else ""
@@ -267,51 +262,41 @@ data class AppStrings(
       val instPart = if (installedVer != null) " • Installed: v$installedVer" else ""
       "Package: $pkg • Version: v$verName$instPart"
     }
-
   fun pdfPagesCountValue(pages: Int): String =
     if (language == AppLanguage.AR) "$pages صفحة (معاينة الصفحة 1)" else "$pages pages (Page 1 rendered)"
-
   fun archiveEntriesCountHeader(total: Int): String =
     if (language == AppLanguage.AR) "محتويات الأرشيف ($total عنصر بالداخل):" else "Archive Contents ($total entries inside):"
-
   fun safLinkedFolderDesc(folderLabel: String): String =
     if (language == AppLanguage.AR) {
       "المجلد المرتبط حالياً: «$folderLabel». يتيح فحص وحذف المكررات داخل المجلد المختار فقط دون منح وصول لبقية الهاتف."
     } else {
       "Currently linked folder: '$folderLabel'. Scans and cleans duplicates strictly inside this chosen directory."
     }
-
   fun selectedFilesCountTitle(count: Int): String =
     if (language == AppLanguage.AR) "تم تحديد $count عنصر" else "$count items selected"
-
   fun expectedSpaceSubtitle(sizeFormatted: String): String =
     if (language == AppLanguage.AR) "المساحة المتوقعة: $sizeFormatted" else "Expected space: $sizeFormatted"
-
   fun itemCountValue(count: Int): String =
     if (language == AppLanguage.AR) "$count عنصر" else "$count items"
-
   fun ownCacheBullet(sizeFormatted: String): String =
     if (language == AppLanguage.AR) {
       "• كاش التطبيق الداخلي والخارجي: $sizeFormatted"
     } else {
       "• Own internal & external app cache: $sizeFormatted"
     }
-
   fun categoryBreakdownBullet(catTitle: String, count: Int, sizeFormatted: String): String =
     if (language == AppLanguage.AR) {
       "• $catTitle: $count عنصر ($sizeFormatted)"
     } else {
       "• $catTitle: $count items ($sizeFormatted)"
     }
-
   fun moreFilesNote(extra: Int): String =
     if (language == AppLanguage.AR) "+ $extra عناصر إضافية..." else "+ $extra more items..."
 }
-
 val EnglishStrings = AppStrings(
   language = AppLanguage.EN,
   appTitle = "Nabdh Cleaner",
-  appSubtitle = "Smart Analyzer, Pre-Delete Preview & Cache Cleaner",
+  appSubtitle = "1-Tap Booster Widget, Live Preview & Smart Cleaner",
   switchLangTooltip = "Switch language to Arabic",
   navOverview = "Analyzer",
   navSmartClean = "Smart",
@@ -324,6 +309,14 @@ val EnglishStrings = AppStrings(
   freeSpaceLabel = "Available:",
   totalSpaceLabel = "Total Capacity:",
   lifetimeSavedTitle = "Lifetime Space Reclaimed",
+  boosterCardTitle = "1-Tap Turbo Booster & Home Widget",
+  boosterCardDesc = "Frees cached background RAM processes and disposable temp files safely, or pin a 1-tap widget straight onto your Home Screen.",
+  boostNowBtn = "Boost Device Now",
+  boostingNowBtn = "Boosting RAM & Cache...",
+  pinCompactWidgetBtn = "Pin 2×1 Pill Widget",
+  pinDashboardWidgetBtn = "Pin 4×2 Card Widget",
+  widgetPinRequestedToast = "Confirm 'Add' in the system dialog to place the Boost Widget on your Home Screen!",
+  widgetPinManualFallbackToast = "Long-press your Home Screen → Widgets → Nabdh Cleaner to place the Boost Widget.",
   searchFilesPlaceholder = "Search filename or folder path...",
   clearSearchTooltip = "Clear search",
   readyToScan = "Ready to run full storage scan",
@@ -338,7 +331,7 @@ val EnglishStrings = AppStrings(
   closeCategoryTooltip = "Close category list",
   emptyCategoryMsg = "No matching files found in this category.",
   smartCleanHeaderTitle = "Smart Cleanup Radar",
-  smartCleanHeaderSubtitle = " detects redundant installed APKs, uninstalled app remnants (CorpseFinder), empty folders, old downloads, screenshots, and duplicate chat media — inspect any item before deleting.",
+  smartCleanHeaderSubtitle = "Detects redundant installed APKs, uninstalled app remnants (CorpseFinder), empty folders, old downloads, screenshots, and duplicate chat media — inspect any item before deleting.",
   smartCleanAllGoodMsg = "Spotless! No redundant APKs, leftover remnants, or clutter clusters detected in the scanned scope.",
   selectSafeRecommendationBtn = "Auto-Select Safe Junk (APKs + Remnants + Empty Dirs)",
   inspectItemsBtn = "Inspect",
@@ -437,11 +430,10 @@ val EnglishStrings = AppStrings(
   clearAllSystemFailedToast = "Could not open the system cache dialog on this device.",
   openAppCacheGuideToast = "Tap 'Storage & cache' then 'Clear cache'"
 )
-
 val ArabicStrings = AppStrings(
   language = AppLanguage.AR,
   appTitle = "نبض التخزين",
-  appSubtitle = "محلل ذكي ومعاينة قبل الحذف ومنظف كاش آمن",
+  appSubtitle = "ويدجيت تسريع فوري ومعاينة ذكية ومنظف كاش",
   switchLangTooltip = "التبديل إلى اللغة الإنجليزية",
   navOverview = "التحليل",
   navSmartClean = "ذكي",
@@ -454,6 +446,14 @@ val ArabicStrings = AppStrings(
   freeSpaceLabel = "المساحة المتاحة:",
   totalSpaceLabel = "السعة الإجمالية:",
   lifetimeSavedTitle = "إجمالي المساحة المستعادة",
+  boosterCardTitle = "مسرّع الهاتف وويدجيت الشاشة الرئيسية",
+  boosterCardDesc = "إيقاف عمليات الخلفية الخاملة وتفريغ الرام والكاش المؤقت بأمان، مع إمكانية إضافة ويدجيت تسريع بضغطة واحدة مباشرة على شاشتك الرئيسية.",
+  boostNowBtn = "تسريع الجهاز الآن",
+  boostingNowBtn = "جارٍ تسريع الرام والكاش...",
+  pinCompactWidgetBtn = "تثبيت زر التسريع (2×1)",
+  pinDashboardWidgetBtn = "تثبيت لوحة المسرّع (4×2)",
+  widgetPinRequestedToast = "اضغط «إضافة» في نافذة النظام لوضع ويدجيت التسريع على الشاشة الرئيسية!",
+  widgetPinManualFallbackToast = "اضغط مطولاً على الشاشة الرئيسية ← الويدجيت (Widgets) ← نبض التخزين لإضافتها.",
   searchFilesPlaceholder = "ابحث باسم الملف أو المسار...",
   clearSearchTooltip = "مسح البحث",
   readyToScan = "جاهز لبدء الفحص الشامل",
@@ -567,8 +567,6 @@ val ArabicStrings = AppStrings(
   clearAllSystemFailedToast = "تعذر فتح نافذة تنظيف كاش النظام على هذا الجهاز.",
   openAppCacheGuideToast = "اختر «التخزين وذاكرة التخزين المؤقت» ثم «مسح التخزين المؤقت»"
 )
-
 fun stringsFor(language: AppLanguage): AppStrings =
   if (language == AppLanguage.AR) ArabicStrings else EnglishStrings
-
 val LocalAppStrings = staticCompositionLocalOf { EnglishStrings }

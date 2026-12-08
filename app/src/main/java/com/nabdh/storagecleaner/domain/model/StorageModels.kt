@@ -277,3 +277,23 @@ data class AppPermissionsStatus(
   val hasUsageStatsAccess: Boolean = false,
   val sdkInt: Int = android.os.Build.VERSION.SDK_INT
 )
+data class RamStatus(
+  val totalRamBytes: Long = 0L,
+  val usedRamBytes: Long = 0L,
+  val availableRamBytes: Long = 0L,
+  val isLowMemory: Boolean = false
+) {
+  val usedFraction: Float
+    get() = if (totalRamBytes > 0L) (usedRamBytes.toDouble() / totalRamBytes.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
+  val usedPercent: Int
+    get() = (usedFraction * 100f).toInt().coerceIn(0, 100)
+}
+data class BoostReport(
+  val ramBefore: RamStatus,
+  val ramAfter: RamStatus,
+  val ramFreedBytes: Long,
+  val stoppedBackgroundPackagesCount: Int,
+  val cacheAndTempFreedBytes: Long,
+  val cleanedTempCount: Int,
+  val timestampMillis: Long = System.currentTimeMillis()
+)

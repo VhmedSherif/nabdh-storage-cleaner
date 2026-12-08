@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nabdh.storagecleaner.domain.model.*
 import com.nabdh.storagecleaner.domain.usecase.*
@@ -31,6 +32,9 @@ fun OverviewScreen(
   onPreviewItem: (AnalyzedFileItem) -> Unit,
   onSearchChange: (String) -> Unit,
   onSortChange: (FileSortOption) -> Unit,
+  onRunQuickBoost: () -> Unit,
+  onPinCompactWidget: () -> Unit,
+  onPinDashboardWidget: () -> Unit,
   onRequestFullStoragePermission: () -> Unit,
   onRequestSafFolder: () -> Unit,
   onStartScan: () -> Unit,
@@ -53,6 +57,16 @@ fun OverviewScreen(
         overview = uiState.storageOverview,
         scanModeLabel = report?.scanMode?.label(lang)
           ?: if (hasAnyReadAccess) strings.readyToScan else strings.permissionRequiredForCategories
+      )
+    }
+    item {
+      TurboBoosterAndWidgetCard(
+        ramStatus = uiState.ramStatus,
+        isBoosting = uiState.isBoostingDevice,
+        lastBoostBadge = uiState.lastBoostBadge?.get(lang),
+        onBoostNow = onRunQuickBoost,
+        onPinCompactWidget = onPinCompactWidget,
+        onPinDashboardWidget = onPinDashboardWidget
       )
     }
     item {
@@ -200,6 +214,127 @@ fun OverviewScreen(
               onToggle = { onToggleFileSelection(fileItem.id) }
             )
           }
+        }
+      }
+    }
+  }
+}
+@Composable
+private fun TurboBoosterAndWidgetCard(
+  ramStatus: RamStatus,
+  isBoosting: Boolean,
+  lastBoostBadge: String?,
+  onBoostNow: () -> Unit,
+  onPinCompactWidget: () -> Unit,
+  onPinDashboardWidget: () -> Unit
+) {
+  val strings = LocalAppStrings.current
+  val lang = strings.language
+  val freeRamStr = FileFormatUtils.formatSize(ramStatus.availableRamBytes, lang)
+  val totalRamStr = FileFormatUtils.formatSize(ramStatus.totalRamBytes, lang)
+  Card(
+    modifier = Modifier.fillMaxWidth(),
+    shape = RoundedCornerShape(20.dp),
+    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+  ) {
+    Column(
+      modifier = Modifier.padding(16.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+          modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primaryContainer),
+          contentAlignment = Alignment.Center
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.Bolt,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary
+          )
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+          Text(
+            text = strings.boosterCardTitle,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold
+          )
+          if (lastBoostBadge != null) {
+            Text(
+              text = lastBoostBadge,
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.primary,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
+            )
+          }
+        }
+      }
+      Text(
+        text = strings.boosterCardDesc,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+      )
+      if (ramStatus.totalRamBytes > 0L) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          Text(
+            text = strings.ramTelemetryLine(ramStatus.usedPercent, freeRamStr, totalRamStr),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary
+          )
+          LinearProgressIndicator(
+            progress = { ramStatus.usedFraction },
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(7.dp)
+              .clip(RoundedCornerShape(4.dp)),
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = MaterialTheme.colorScheme.surfaceVariant
+          )
+        }
+      }
+      Button(
+        onClick = onBoostNow,
+        enabled = !isBoosting,
+        modifier = Modifier.fillMaxWidth()
+      ) {
+        if (isBoosting) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(18.dp),
+            strokeWidth = 2.dp,
+            color = MaterialTheme.colorScheme.onPrimary
+          )
+        } else {
+          Icon(Icons.Outlined.Bolt, contentDescription = null, modifier = Modifier.size(20.dp))
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(if (isBoosting) strings.boostingNowBtn else strings.boostNowBtn)
+      }
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+      ) {
+        FilledTonalButton(
+          onClick = onPinCompactWidget,
+          modifier = Modifier.weight(1f),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+        ) {
+          Icon(Icons.Outlined.Widgets, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(strings.pinCompactWidgetBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        OutlinedButton(
+          onClick = onPinDashboardWidget,
+          modifier = Modifier.weight(1f),
+          contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+        ) {
+          Icon(Icons.Outlined.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(4.dp))
+          Text(strings.pinDashboardWidgetBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
       }
     }

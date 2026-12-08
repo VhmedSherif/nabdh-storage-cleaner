@@ -3,6 +3,7 @@ import android.content.Context
 import com.nabdh.storagecleaner.domain.model.*
 import com.nabdh.storagecleaner.domain.repository.*
 import com.nabdh.storagecleaner.ui.i18n.AppLanguage
+import com.nabdh.storagecleaner.ui.i18n.BilingualText
 class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
   private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
   override fun getSavedLanguage(): AppLanguage {
@@ -50,6 +51,17 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
       .apply()
     return next
   }
+  override fun getLastBoostBadge(): BilingualText? {
+    val enText = prefs.getString(KEY_LAST_BOOST_EN, null)?.takeIf { it.isNotBlank() } ?: return null
+    val arText = prefs.getString(KEY_LAST_BOOST_AR, null)?.takeIf { it.isNotBlank() } ?: return null
+    return BilingualText(en = enText, ar = arText)
+  }
+  override fun saveLastBoostBadge(badge: BilingualText) {
+    prefs.edit()
+      .putString(KEY_LAST_BOOST_EN, badge.get(AppLanguage.EN))
+      .putString(KEY_LAST_BOOST_AR, badge.get(AppLanguage.AR))
+      .apply()
+  }
   companion object {
     private const val PREFS_NAME = "nabdh_cleaner_prefs"
     private const val KEY_LANGUAGE = "app_language"
@@ -57,5 +69,7 @@ class PreferencesRepositoryImpl(context: Context) : PreferencesRepository {
     private const val KEY_LIFETIME_FREED_BYTES = "lifetime_freed_bytes"
     private const val KEY_LIFETIME_CLEANED_ITEMS = "lifetime_cleaned_items"
     private const val KEY_CLEANING_SESSIONS = "cleaning_sessions_count"
+    private const val KEY_LAST_BOOST_EN = "last_boost_badge_en"
+    private const val KEY_LAST_BOOST_AR = "last_boost_badge_ar"
   }
 }

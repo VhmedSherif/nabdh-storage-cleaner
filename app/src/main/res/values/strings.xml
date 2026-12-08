@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Nabdh Cleaner</string>
+    <string name="widget_boost_label">Nabdh RAM &amp; Storage Booster (4×2)</string>
+    <string name="widget_boost_desc">1-tap RAM &amp; cache turbo boost with live RAM and Storage bars</string>
+    <string name="widget_compact_label">Nabdh 1-Tap Turbo Boost (2×1)</string>
+    <string name="widget_compact_desc">Compact 1-tap Home Screen button to free RAM and temp cache instantly</string>
 </resources>

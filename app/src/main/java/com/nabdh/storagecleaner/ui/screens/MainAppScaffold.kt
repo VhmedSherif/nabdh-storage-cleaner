@@ -30,6 +30,9 @@ fun MainAppScaffold(
   onToggleLanguage: () -> Unit,
   onSearchChange: (String) -> Unit,
   onSortChange: (FileSortOption) -> Unit,
+  onRunQuickBoost: () -> Unit,
+  onPinCompactWidget: () -> Unit,
+  onPinDashboardWidget: () -> Unit,
   onPreviewItem: (AnalyzedFileItem) -> Unit,
   onClosePreview: () -> Unit,
   onComputePreviewSha256: () -> Unit,
@@ -79,25 +82,25 @@ fun MainAppScaffold(
       onDismiss = onDismissDeletion
     )
   }
-  val previewItem = uiState.previewTargetItem
-  if (previewItem != null) {
-    val itemProtected = isItemProtected(previewItem)
-    val itemSelected = previewItem.id in uiState.selectedFileIds
+  val fileItem = uiState.previewTargetItem
+  if (fileItem != null) {
+    val itemProtected = isItemProtected(fileItem)
+    val itemSelected = fileItem.id in uiState.selectedFileIds
     FilePreviewDialog(
-      targetItem = previewItem,
+      targetItem = fileItem,
       previewData = uiState.activeFilePreview,
       isLoading = uiState.isLoadingPreview,
       isComputingHash = uiState.isComputingPreviewHash,
       isSelectedForDelete = itemSelected,
       isProtected = itemProtected,
       onComputeSha256 = onComputePreviewSha256,
-      onOpenExternally = { onOpenPreviewExternally(previewItem) },
-      onToggleProtect = { onToggleProtectItem(previewItem) },
+      onOpenExternally = { onOpenPreviewExternally(fileItem) },
+      onToggleProtect = { onToggleProtectItem(fileItem) },
       onToggleSelectForDelete = {
         if (uiState.pendingDeleteSummary != null && itemSelected) {
-          onRemoveItemFromPendingDelete(previewItem.id)
+          onRemoveItemFromPendingDelete(fileItem.id)
         } else {
-          onToggleFileSelection(previewItem.id)
+          onToggleFileSelection(fileItem.id)
         }
       },
       onDismiss = onClosePreview
@@ -298,6 +301,9 @@ fun MainAppScaffold(
             onPreviewItem = onPreviewItem,
             onSearchChange = onSearchChange,
             onSortChange = onSortChange,
+            onRunQuickBoost = onRunQuickBoost,
+            onPinCompactWidget = onPinCompactWidget,
+            onPinDashboardWidget = onPinDashboardWidget,
             onRequestFullStoragePermission = onRequestFullStoragePermission,
             onRequestSafFolder = onRequestSafFolder,
             onStartScan = onStartStorageScan,

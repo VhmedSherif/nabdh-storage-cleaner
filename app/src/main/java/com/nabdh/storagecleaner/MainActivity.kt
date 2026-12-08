@@ -17,6 +17,7 @@ import com.nabdh.storagecleaner.ui.i18n.stringsFor
 import com.nabdh.storagecleaner.ui.screens.MainAppScaffold
 import com.nabdh.storagecleaner.ui.theme.NabdhStorageCleanerTheme
 import com.nabdh.storagecleaner.ui.viewmodel.MainViewModel
+import com.nabdh.storagecleaner.ui.widget.NabdhWidgetController
 import com.nabdh.storagecleaner.util.PermissionHelper
 class MainActivity : ComponentActivity() {
   private val viewModel: MainViewModel by viewModels {
@@ -27,6 +28,14 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     setContent {
       val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+      LaunchedEffect(
+        uiState.language,
+        uiState.ramStatus,
+        uiState.storageOverview,
+        uiState.lastBoostBadge
+      ) {
+        NabdhWidgetController.refreshAllWidgets(this@MainActivity, isBoosting = uiState.isBoostingDevice)
+      }
       NabdhStorageCleanerTheme(language = uiState.language) {
         val strings = stringsFor(uiState.language)
         val lifecycleOwner = LocalLifecycleOwner.current
@@ -49,6 +58,7 @@ class MainActivity : ComponentActivity() {
           val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
               viewModel.refreshPermissionsAndData()
+              NabdhWidgetController.refreshAllWidgets(this@MainActivity)
             }
           }
           lifecycleOwner.lifecycle.addObserver(observer)
@@ -63,6 +73,17 @@ class MainActivity : ComponentActivity() {
           onToggleLanguage = { viewModel.toggleLanguage() },
           onSearchChange = { viewModel.setSearchQuery(it) },
           onSortChange = { viewModel.setSortOption(it) },
+          onRunQuickBoost = { viewModel.runQuickDeviceBoost() },
+          onPinCompactWidget = {
+            val ok = NabdhWidgetController.requestPinWidgetToHomeScreen(this, compact = true)
+            val msg = if (ok) strings.widgetPinRequestedToast else strings.widgetPinManualFallbackToast
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+          },
+          onPinDashboardWidget = {
+            val ok = NabdhWidgetController.requestPinWidgetToHomeScreen(this, compact = false)
+            val msg = if (ok) strings.widgetPinRequestedToast else strings.widgetPinManualFallbackToast
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+          },
           onPreviewItem = { viewModel.openFilePreview(it) },
           onClosePreview = { viewModel.closeFilePreview() },
           onComputePreviewSha256 = { viewModel.computePreviewSha256() },

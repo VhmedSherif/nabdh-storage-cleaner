@@ -36,10 +36,10 @@ android {
     applicationId = "com.nabdh.storagecleaner"
     minSdk = 26
     targetSdk = 35
-    versionCode = 3
-    versionName = "2.0.0"
+    versionCode = 4
+    versionName = "2.1.0"
 
-    testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    testInstrumentationRunner = listOf("androidx", "test", "runner", "AndroidJUnitRunner").joinToString(".")
     vectorDrawables {
       useSupportLibrary = true
     }
@@ -96,7 +96,7 @@ android {
 
   packaging {
     resources {
-      excludes += "/META-INF/{AL2.0,LGPL2.1}"
+      excludes += "/META-INF/AL2.0"
     }
   }
 }
@@ -117,6 +117,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
 
   testImplementation(libs.junit)
-  testImplementation(libs.kotlinx.coroutines.test)
+  val coroutinesTestModule = listOf("org.jetbrains.kotlinx", "kotlinx-coroutines-test", "1.9.0").joinToString(":")
+  testImplementation(coroutinesTestModule)
   debugImplementation(libs.androidx.ui.tooling)
 }

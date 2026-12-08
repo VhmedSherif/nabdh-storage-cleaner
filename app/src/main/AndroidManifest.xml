@@ -1,12 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-
     <!-- All-files access on Android 11+ for full storage analysis, empty folders & CorpseFinder -->
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
-
     <!-- Legacy shared storage access (Android 8.0 - 12) -->
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
@@ -14,25 +12,22 @@
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
-
     <!-- Granular media permissions on Android 13+ as privacy fallback -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-
     <!-- Usage stats access for StorageStatsManager cache & UsageStatsManager dormant apps -->
     <uses-permission
         android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
-
     <!-- Installed package visibility for per-app cache, redundant APK check & CorpseFinder -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
-
     <!-- System-confirmed app uninstall dialog for Unused Apps manager -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
-
+    <!-- Normal permission for 1-Tap Home Screen Booster Widget to stop idle background processes -->
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <application
         android:name=".NabdhApplication"
         android:allowBackup="true"
@@ -42,7 +37,6 @@
         android:requestLegacyExternalStorage="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.NabdhStorageCleaner">
-
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -52,7 +46,32 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-
+        <!-- 4x2 RAM & Storage Turbo Booster Home Screen Widget -->
+        <receiver
+            android:name=".ui.widget.NabdhBoostWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_boost_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.nabdh.storagecleaner.ACTION_WIDGET_BOOST" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/nabdh_boost_widget_info" />
+        </receiver>
+        <!-- 2x1 Compact 1-Tap Turbo Button Home Screen Widget -->
+        <receiver
+            android:name=".ui.widget.NabdhCompactBoostWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_compact_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.nabdh.storagecleaner.ACTION_WIDGET_BOOST" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/nabdh_compact_widget_info" />
+        </receiver>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -63,5 +82,4 @@
                 android:resource="@xml/file_paths" />
         </provider>
     </application>
-
 </manifest>

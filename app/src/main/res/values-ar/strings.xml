@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">نبض التخزين</string>
+    <string name="widget_boost_label">مسرّع الرام والتخزين (4×2)</string>
+    <string name="widget_boost_desc">تسريع الهاتف وتفريغ الرام والكاش بضغطة واحدة مع مؤشر حي للرام والتخزين</string>
+    <string name="widget_compact_label">زر التسريع الفوري (2×1)</string>
+    <string name="widget_compact_desc">زر مدمج على الشاشة الرئيسية لتسريع الهاتف وتفريغ الرام بضغطة واحدة</string>
 </resources>

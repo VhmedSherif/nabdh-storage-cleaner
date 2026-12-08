@@ -26,6 +26,9 @@ data class MainUiState(
   val permissions: AppPermissionsStatus = AppPermissionsStatus(),
   val safTreeUri: Uri? = null,
   val storageOverview: StorageOverview = StorageOverview(),
+  val ramStatus: RamStatus = RamStatus(),
+  val isBoostingDevice: Boolean = false,
+  val lastBoostBadge: BilingualText? = null,
   val cleaningHistory: CleaningHistoryStats = CleaningHistoryStats(),
   val protectedPaths: Set<String> = emptySet(),
   val scanReport: StorageScanReport? = null,
@@ -54,6 +57,8 @@ class MainViewModel(
   private val appInspectorRepository: AppInspectorRepository,
   private val filePreviewRepository: FilePreviewRepository,
   private val preferencesRepository: PreferencesRepository,
+  private val deviceBoosterRepository: DeviceBoosterRepository,
+  private val boostDeviceUseCase: BoostDeviceUseCase,
   private val findDuplicatesUseCase: FindDuplicatesUseCase,
   private val buildSmartCleanInsightsUseCase: BuildSmartCleanInsightsUseCase,
   private val prepareSafeDeleteUseCase: PrepareSafeDeleteUseCase,
@@ -64,7 +69,9 @@ class MainViewModel(
     MainUiState(
       language = preferencesRepository.getSavedLanguage(),
       protectedPaths = preferencesRepository.getProtectedPaths(),
-      cleaningHistory = preferencesRepository.getCleaningHistory()
+      cleaningHistory = preferencesRepository.getCleaningHistory(),
+      ramStatus = deviceBoosterRepository.readRamStatus(),
+      lastBoostBadge = preferencesRepository.getLastBoostBadge()
     )
   )
   val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -84,15 +91,53 @@ class MainViewModel(
   fun setSortOption(option: FileSortOption) {
     _uiState.update { it.copy(sortOption = option) }
   }
+  fun runQuickDeviceBoost() {
+    if (_uiState.value.isBoostingDevice) return
+    viewModelScope.launch {
+      _uiState.update { it.copy(isBoostingDevice = true, errorMessage = null) }
+      runCatching {
+        withContext(ioDispatcher) { boostDeviceUseCase.execute() }
+      }.onSuccess { report ->
+        val badge = boostDeviceUseCase.formatBoostBadge(report)
+        val freshOverview = storageRepository.readStorageOverview()
+        val freshHistory = preferencesRepository.getCleaningHistory()
+        _uiState.update {
+          it.copy(
+            isBoostingDevice = false,
+            ramStatus = report.ramAfter,
+            lastBoostBadge = badge,
+            storageOverview = freshOverview,
+            cleaningHistory = freshHistory,
+            userBannerMessage = badge
+          )
+        }
+      }.onFailure { throwable ->
+        val detail = throwable.localizedMessage ?: "Boost error"
+        _uiState.update {
+          it.copy(
+            isBoostingDevice = false,
+            errorMessage = BilingualText(
+              en = "Quick boost could not complete: $detail",
+              ar = "تعذر إكمال التسريع السريع: $detail"
+            )
+          )
+        }
+      }
+    }
+  }
   fun refreshPermissionsAndData() {
     val permStatus = storageRepository.readPermissionsStatus(_uiState.value.safTreeUri)
     val overview = storageRepository.readStorageOverview()
+    val ram = deviceBoosterRepository.readRamStatus()
     val history = preferencesRepository.getCleaningHistory()
+    val lastBadge = preferencesRepository.getLastBoostBadge()
     _uiState.update {
       it.copy(
         permissions = permStatus,
         storageOverview = overview,
+        ramStatus = ram,
         cleaningHistory = history,
+        lastBoostBadge = lastBadge,
         permissionDeniedNotice = if (permStatus.hasFullFileAccess || permStatus.hasSafTreeAccess || permStatus.hasMediaAccess) {
           null
         } else {
@@ -262,6 +307,7 @@ class MainViewModel(
             isScanningStorage = false,
             scanProgress = null,
             storageOverview = report.overview,
+            ramStatus = deviceBoosterRepository.readRamStatus(),
             scanReport = report
           )
         }
@@ -621,6 +667,8 @@ class MainViewModel(
             appInspectorRepository = container.appInspectorRepository,
             filePreviewRepository = container.filePreviewRepository,
             preferencesRepository = container.preferencesRepository,
+            deviceBoosterRepository = container.deviceBoosterRepository,
+            boostDeviceUseCase = container.boostDeviceUseCase,
             findDuplicatesUseCase = container.findDuplicatesUseCase,
             buildSmartCleanInsightsUseCase = container.buildSmartCleanInsightsUseCase,
             prepareSafeDeleteUseCase = container.prepareSafeDeleteUseCase,
